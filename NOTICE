@@ -1,0 +1,8 @@
+http-cache-semantics-go is a Go port inspired by the JavaScript
+http-cache-semantics package:
+
+  https://github.com/kornelski/http-cache-semantics
+
+The initial behavior target is http-cache-semantics v4.2.0. Ported behavior and
+intentional deviations are documented in README.md and in
+docs/superpowers/specs/2026-06-19-http-cache-semantics-go-port-design.md.

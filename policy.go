@@ -1,0 +1,492 @@
+package cachepolicy
+
+import (
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Policy is an immutable snapshot of request/response metadata used for HTTP
+// cache semantics decisions.
+type Policy struct {
+	initialized  bool
+	opts         Options
+	req          storedRequest
+	resp         storedResponse
+	requestTime  time.Time
+	responseTime time.Time
+	decision     StoreDecision
+}
+
+type storedRequest struct {
+	Method        string      `json:"method"`
+	URL           string      `json:"url"`
+	Header        http.Header `json:"headers"`
+	Authorization bool        `json:"authorization"`
+}
+
+type storedResponse struct {
+	StatusCode int         `json:"status_code"`
+	Header     http.Header `json:"headers"`
+}
+
+// NewPolicy constructs a policy using the current time for request and
+// response timestamps.
+func NewPolicy(req *http.Request, resp *http.Response, opts Options) (*Policy, error) {
+	now := time.Now()
+	return NewPolicyWithTimes(req, resp, now, now, opts)
+}
+
+// NewPolicyWithTimes constructs a policy with explicit request and response
+// timestamps.
+func NewPolicyWithTimes(req *http.Request, resp *http.Response, requestTime, responseTime time.Time, opts Options) (*Policy, error) {
+	if req == nil {
+		return nil, errors.New("cachepolicy: nil request")
+	}
+	if resp == nil {
+		return nil, errors.New("cachepolicy: nil response")
+	}
+	if req.URL == nil {
+		return nil, errors.New("cachepolicy: nil request URL")
+	}
+
+	p := &Policy{
+		initialized: true,
+		opts:        normalizeOptions(opts),
+		req: storedRequest{
+			Method:        req.Method,
+			URL:           req.URL.String(),
+			Header:        cloneHeader(req.Header),
+			Authorization: req.Header.Get("Authorization") != "",
+		},
+		resp: storedResponse{
+			StatusCode: resp.StatusCode,
+			Header:     cloneHeader(resp.Header),
+		},
+		requestTime:  requestTime,
+		responseTime: responseTime,
+	}
+	p.decision = p.computeStoreDecision()
+	return p, nil
+}
+
+// StoreDecision returns whether this response can be stored.
+func (p *Policy) StoreDecision() StoreDecision {
+	if p == nil {
+		return StoreDecision{Reason: StoreSkipStatus}
+	}
+	return p.decision
+}
+
+// Storable reports whether this response can be stored.
+func (p *Policy) Storable() bool {
+	return p != nil && p.decision.Storable
+}
+
+// Age returns the current age using RFC 9111 section 4.2.3.
+func (p *Policy) Age(now time.Time) time.Duration {
+	if p == nil {
+		return 0
+	}
+
+	apparentAge := time.Duration(0)
+	if date, ok := p.date(); ok {
+		if d := p.responseTime.Sub(date); d > 0 {
+			apparentAge = d
+		}
+	}
+
+	responseDelay := p.responseTime.Sub(p.requestTime)
+	if responseDelay < 0 {
+		responseDelay = 0
+	}
+	correctedAgeValue := p.ageHeader() + responseDelay
+	correctedInitialAge := apparentAge
+	if correctedAgeValue > correctedInitialAge {
+		correctedInitialAge = correctedAgeValue
+	}
+
+	residentTime := now.Sub(p.responseTime)
+	if residentTime < 0 {
+		residentTime = 0
+	}
+	return correctedInitialAge + residentTime
+}
+
+// TimeToLive returns the remaining freshness lifetime at now.
+func (p *Policy) TimeToLive(now time.Time) time.Duration {
+	if p == nil {
+		return 0
+	}
+	ttl := p.freshnessLifetime() - p.Age(now)
+	if ttl < 0 {
+		return 0
+	}
+	return ttl
+}
+
+// Stale reports whether the response is stale at now.
+func (p *Policy) Stale(now time.Time) bool {
+	if p == nil {
+		return true
+	}
+	return p.Age(now) >= p.freshnessLifetime()
+}
+
+// SatisfiesWithoutRevalidation reports whether req can be served directly.
+func (p *Policy) SatisfiesWithoutRevalidation(req *http.Request, now time.Time) bool {
+	result := p.Evaluate(req, now)
+	return result.UseStored && !result.Asynchronous
+}
+
+// Evaluate describes whether req can use this stored response.
+func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
+	if p == nil || req == nil || req.URL == nil {
+		return EvaluateResult{Revalidate: true}
+	}
+	if !p.Storable() || req.Method != p.req.Method || req.URL.String() != p.req.URL {
+		return EvaluateResult{Revalidate: true}
+	}
+	if !p.varyMatches(req) {
+		return EvaluateResult{Revalidate: true}
+	}
+
+	reqCC := parseCacheControl(req.Header.Values("Cache-Control"))
+	if reqCC.has("no-cache") || reqCC.has("no-store") || hasHeaderToken(headerValues(req.Header, "Pragma"), "no-cache") {
+		return EvaluateResult{Revalidate: true}
+	}
+	age := p.Age(now)
+	if maxAge, ok := reqCC.delta("max-age"); ok && age >= time.Duration(maxAge)*time.Second {
+		return EvaluateResult{Revalidate: true}
+	}
+	if minFresh, ok := reqCC.delta("min-fresh"); ok && p.TimeToLive(now) < time.Duration(minFresh)*time.Second {
+		return EvaluateResult{Revalidate: true}
+	}
+
+	respCC := p.responseCacheControl()
+	if respCC.has("no-cache") || respCC.has("must-revalidate") {
+		return EvaluateResult{Revalidate: true}
+	}
+	if !p.Stale(now) {
+		return EvaluateResult{UseStored: true}
+	}
+	if swr, ok := respCC.delta("stale-while-revalidate"); ok {
+		if age < p.freshnessLifetime()+time.Duration(swr)*time.Second {
+			return EvaluateResult{UseStored: true, Asynchronous: true}
+		}
+	}
+	return EvaluateResult{Revalidate: true}
+}
+
+// ResponseHeaders returns cached response headers with hop-by-hop fields
+// removed and Age recalculated.
+func (p *Policy) ResponseHeaders(now time.Time) http.Header {
+	if p == nil {
+		return http.Header{}
+	}
+	headers := cloneHeader(p.resp.Header)
+	for name := range hopByHopHeaders(headers) {
+		headers.Del(name)
+	}
+	headers.Set("Age", strconv.FormatInt(int64(p.Age(now)/time.Second), 10))
+	return headers
+}
+
+// RevalidationHeaders returns request headers for a conditional revalidation.
+func (p *Policy) RevalidationHeaders(req *http.Request) http.Header {
+	if p == nil {
+		return http.Header{}
+	}
+	headers := http.Header{}
+	if req != nil {
+		headers = cloneHeader(req.Header)
+	}
+	if etag := headerGet(p.resp.Header, "ETag"); etag != "" {
+		headers.Set("If-None-Match", etag)
+	}
+	if lastModified := headerGet(p.resp.Header, "Last-Modified"); lastModified != "" {
+		headers.Set("If-Modified-Since", lastModified)
+	}
+	return headers
+}
+
+// AfterResponse evaluates a validation response and returns the policy to use
+// going forward.
+func (p *Policy) AfterResponse(req *http.Request, resp *http.Response, now time.Time) (*RevalidationResult, error) {
+	if p == nil {
+		return nil, errors.New("cachepolicy: nil policy")
+	}
+	if req == nil {
+		return nil, errors.New("cachepolicy: nil request")
+	}
+	if resp == nil {
+		return nil, errors.New("cachepolicy: nil response")
+	}
+
+	if p.staleIfErrorApplies(resp.StatusCode, now) {
+		return &RevalidationResult{
+			Modified: false,
+			Matches:  true,
+			Policy:   p,
+			Headers:  p.ResponseHeaders(now),
+		}, nil
+	}
+
+	modified := resp.StatusCode != http.StatusNotModified
+	matches := p.revalidationMatches(resp)
+	if !matches {
+		newPolicy, err := NewPolicyWithTimes(req, resp, now, now, p.opts)
+		if err != nil {
+			return nil, err
+		}
+		return &RevalidationResult{
+			Modified: modified,
+			Matches:  false,
+			Policy:   newPolicy,
+			Headers:  cloneHeader(resp.Header),
+		}, nil
+	}
+
+	mergedHeaders := p.mergedHeaders(resp.Header)
+	mergedResp := &http.Response{
+		StatusCode: p.resp.StatusCode,
+		Header:     mergedHeaders,
+	}
+	mergedPolicy, err := NewPolicyWithTimes(req, mergedResp, now, now, p.opts)
+	if err != nil {
+		return nil, err
+	}
+	return &RevalidationResult{
+		Modified: false,
+		Matches:  true,
+		Policy:   mergedPolicy,
+		Headers:  mergedHeaders,
+	}, nil
+}
+
+func (p *Policy) computeStoreDecision() StoreDecision {
+	if p.req.Method != http.MethodGet && p.req.Method != http.MethodHead {
+		return StoreDecision{Reason: StoreSkipMethod}
+	}
+	if !understoodStatuses[p.resp.StatusCode] {
+		return StoreDecision{Reason: StoreSkipStatus}
+	}
+
+	reqCC := p.requestCacheControl()
+	respCC := p.responseCacheControl()
+	if reqCC.has("no-store") {
+		return StoreDecision{Reason: StoreSkipRequestNoStore}
+	}
+	if respCC.has("no-store") {
+		return StoreDecision{Reason: StoreSkipResponseNoStore}
+	}
+	if !p.opts.Private && respCC.has("private") {
+		return StoreDecision{Reason: StoreSkipPrivate}
+	}
+	if !p.opts.Private && p.req.Authorization {
+		if !respCC.has("must-revalidate") && !respCC.has("public") && !respCC.has("s-maxage") {
+			return StoreDecision{Reason: StoreSkipAuthorization}
+		}
+	}
+	if !p.hasExplicitFreshness(respCC) {
+		return StoreDecision{Reason: StoreSkipNoExplicitFreshness}
+	}
+	return StoreDecision{Storable: true}
+}
+
+func (p *Policy) hasExplicitFreshness(respCC cacheControl) bool {
+	if respCC.has("s-maxage") || respCC.has("max-age") || respCC.has("public") || respCC.has("immutable") {
+		return true
+	}
+	if headerGet(p.resp.Header, "Expires") != "" {
+		return true
+	}
+	return statusCodeCacheableByDefault[p.resp.StatusCode]
+}
+
+func (p *Policy) freshnessLifetime() time.Duration {
+	respCC := p.responseCacheControl()
+	if respCC.has("no-cache") {
+		return 0
+	}
+	if !p.opts.Private && p.hasVaryStar() {
+		return 0
+	}
+	if !p.opts.Private && respCC.has("proxy-revalidate") {
+		return 0
+	}
+	if !p.opts.Private && headerGet(p.resp.Header, "Set-Cookie") != "" && !respCC.has("public") && !respCC.has("immutable") {
+		return 0
+	}
+
+	lifetime := time.Duration(-1)
+	if !p.opts.Private {
+		if seconds, ok := respCC.delta("s-maxage"); ok {
+			lifetime = time.Duration(seconds) * time.Second
+		}
+	}
+	if lifetime < 0 {
+		if seconds, ok := respCC.delta("max-age"); ok {
+			lifetime = time.Duration(seconds) * time.Second
+		}
+	}
+	if lifetime < 0 {
+		if expires, ok := p.headerTime("Expires"); ok {
+			date := p.responseTime
+			if parsedDate, ok := p.date(); ok {
+				date = parsedDate
+			}
+			lifetime = expires.Sub(date)
+			if lifetime < 0 {
+				lifetime = 0
+			}
+		}
+	}
+	if lifetime < 0 {
+		lifetime = p.heuristicFreshness()
+	}
+	if respCC.has("immutable") && lifetime < p.opts.ImmutableMinTimeToLive {
+		lifetime = p.opts.ImmutableMinTimeToLive
+	}
+	if lifetime < 0 {
+		return 0
+	}
+	return lifetime
+}
+
+func (p *Policy) heuristicFreshness() time.Duration {
+	if !statusCodeCacheableByDefault[p.resp.StatusCode] {
+		return 0
+	}
+	lastModified, ok := p.headerTime("Last-Modified")
+	if !ok {
+		return 0
+	}
+	date := p.responseTime
+	if parsedDate, ok := p.date(); ok {
+		date = parsedDate
+	}
+	ageBasis := date.Sub(lastModified)
+	if ageBasis <= 0 {
+		return 0
+	}
+	return time.Duration(math.Floor(float64(ageBasis) * p.opts.CacheHeuristic))
+}
+
+func (p *Policy) ageHeader() time.Duration {
+	cc := cacheControl{directives: map[string]string{"age": headerGet(p.resp.Header, "Age")}}
+	seconds, _ := cc.delta("age")
+	return time.Duration(seconds) * time.Second
+}
+
+func (p *Policy) date() (time.Time, bool) {
+	return p.headerTime("Date")
+}
+
+func (p *Policy) headerTime(name string) (time.Time, bool) {
+	value := headerGet(p.resp.Header, name)
+	if value == "" {
+		return time.Time{}, false
+	}
+	parsed, err := http.ParseTime(value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+func (p *Policy) requestCacheControl() cacheControl {
+	return parseCacheControl(headerValues(p.req.Header, "Cache-Control"))
+}
+
+func (p *Policy) responseCacheControl() cacheControl {
+	return parseCacheControl(headerValues(p.resp.Header, "Cache-Control"))
+}
+
+func (p *Policy) hasVaryStar() bool {
+	return hasHeaderToken(headerValues(p.resp.Header, "Vary"), "*")
+}
+
+func (p *Policy) varyMatches(req *http.Request) bool {
+	if p.hasVaryStar() {
+		return false
+	}
+	for _, value := range headerValues(p.resp.Header, "Vary") {
+		for _, name := range splitHTTPList(value) {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if joinedHeaderValue(p.req.Header, name) != joinedHeaderValue(req.Header, name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *Policy) staleIfErrorApplies(status int, now time.Time) bool {
+	if status < 500 || status > 599 {
+		return false
+	}
+	seconds, ok := p.responseCacheControl().delta("stale-if-error")
+	if !ok {
+		return false
+	}
+	return p.Age(now) < p.freshnessLifetime()+time.Duration(seconds)*time.Second
+}
+
+func (p *Policy) revalidationMatches(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusNotModified {
+		return false
+	}
+
+	storedETag := headerGet(p.resp.Header, "ETag")
+	newETag := headerGet(resp.Header, "ETag")
+	if newETag != "" && !isWeakETag(newETag) {
+		return stripWeakETag(storedETag) == stripWeakETag(newETag)
+	}
+	if storedETag != "" && newETag != "" {
+		return stripWeakETag(storedETag) == stripWeakETag(newETag)
+	}
+	if storedLM := headerGet(p.resp.Header, "Last-Modified"); storedLM != "" {
+		return storedLM == headerGet(resp.Header, "Last-Modified")
+	}
+	return true
+}
+
+func (p *Policy) mergedHeaders(newHeaders http.Header) http.Header {
+	merged := cloneHeader(p.resp.Header)
+	for key, values := range newHeaders {
+		if isExcluded304Header(key) {
+			continue
+		}
+		copied := append([]string(nil), values...)
+		merged[http.CanonicalHeaderKey(key)] = copied
+	}
+	return merged
+}
+
+func isExcluded304Header(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Length", "Content-Encoding", "Transfer-Encoding", "Content-Range":
+		return true
+	default:
+		return false
+	}
+}
+
+func isWeakETag(value string) bool {
+	return strings.HasPrefix(strings.TrimSpace(value), "W/")
+}
+
+func stripWeakETag(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "W/") {
+		return strings.TrimSpace(strings.TrimPrefix(value, "W/"))
+	}
+	return value
+}
