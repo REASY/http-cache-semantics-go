@@ -69,7 +69,9 @@ func (p *Policy) UnmarshalJSON(data []byte) error {
 	p.resp = decoded.Response
 	p.requestTime = decoded.RequestTime
 	p.responseTime = decoded.ResponseTime
+	p.rebuildDerived()
 	p.decision = p.computeStoreDecision()
+	p.derived.freshness = p.computeFreshnessLifetime()
 	return nil
 }
 

@@ -19,6 +19,23 @@ type Policy struct {
 	requestTime  time.Time
 	responseTime time.Time
 	decision     StoreDecision
+	derived      derivedPolicyState
+}
+
+type derivedPolicyState struct {
+	responseCC                  cacheControl
+	responseCacheControlPresent bool
+	responsePragmaNoCacheValue  bool
+	responseDate                time.Time
+	responseDateOK              bool
+	responseExpires             time.Time
+	responseExpiresOK           bool
+	responseLastModified        time.Time
+	responseLastModifiedOK      bool
+	responseAge                 time.Duration
+	varyStar                    bool
+	varyNames                   []string
+	freshness                   time.Duration
 }
 
 type storedRequest struct {
@@ -69,8 +86,12 @@ func NewPolicyWithTimes(req *http.Request, resp *http.Response, requestTime, res
 		requestTime:  requestTime,
 		responseTime: responseTime,
 	}
-	p.applyIgnoreCargoCult()
+	p.rebuildDerived()
+	if p.applyIgnoreCargoCult() {
+		p.rebuildDerived()
+	}
 	p.decision = p.computeStoreDecision()
+	p.derived.freshness = p.computeFreshnessLifetime()
 	return p, nil
 }
 
@@ -94,8 +115,8 @@ func (p *Policy) Age(now time.Time) time.Duration {
 	}
 
 	apparentAge := time.Duration(0)
-	if date, ok := p.date(); ok {
-		if d := p.responseTime.Sub(date); d > 0 {
+	if p.derived.responseDateOK {
+		if d := p.responseTime.Sub(p.derived.responseDate); d > 0 {
 			apparentAge = d
 		}
 	}
@@ -104,7 +125,7 @@ func (p *Policy) Age(now time.Time) time.Duration {
 	if responseDelay < 0 {
 		responseDelay = 0
 	}
-	correctedAgeValue := p.ageHeader() + responseDelay
+	correctedAgeValue := p.derived.responseAge + responseDelay
 	correctedInitialAge := apparentAge
 	if correctedAgeValue > correctedInitialAge {
 		correctedInitialAge = correctedAgeValue
@@ -365,7 +386,7 @@ func (p *Policy) hasExplicitFreshness(respCC cacheControl) bool {
 	if respCC.has("s-maxage") || respCC.has("max-age") || respCC.has("public") || respCC.has("immutable") {
 		return true
 	}
-	if headerGet(p.resp.Header, "Expires") != "" {
+	if p.derived.responseExpiresOK || headerGet(p.resp.Header, "Expires") != "" {
 		return true
 	}
 	return statusCodeCacheableByDefault[p.resp.StatusCode]
@@ -375,12 +396,16 @@ func (p *Policy) hasExplicitExpiration(respCC cacheControl) bool {
 	if !p.opts.Private && respCC.has("s-maxage") {
 		return true
 	}
-	return respCC.has("max-age") || headerGet(p.resp.Header, "Expires") != ""
+	return respCC.has("max-age") || p.derived.responseExpiresOK || headerGet(p.resp.Header, "Expires") != ""
 }
 
 func (p *Policy) freshnessLifetime() time.Duration {
+	return p.derived.freshness
+}
+
+func (p *Policy) computeFreshnessLifetime() time.Duration {
 	respCC := p.responseCacheControl()
-	if !p.Storable() || respCC.has("no-cache") || p.responsePragmaNoCache(respCC) {
+	if !p.Storable() || respCC.has("no-cache") || p.responsePragmaNoCache() {
 		return 0
 	}
 	if !p.opts.Private && p.hasVaryStar() {
@@ -405,12 +430,12 @@ func (p *Policy) freshnessLifetime() time.Duration {
 		}
 	}
 	if lifetime < 0 {
-		if expires, ok := p.headerTime("Expires"); ok {
+		if p.derived.responseExpiresOK {
 			date := p.responseTime
-			if parsedDate, ok := p.date(); ok {
-				date = parsedDate
+			if p.derived.responseDateOK {
+				date = p.derived.responseDate
 			}
-			lifetime = expires.Sub(date)
+			lifetime = p.derived.responseExpires.Sub(date)
 			if lifetime < 0 {
 				lifetime = 0
 			}
@@ -432,29 +457,18 @@ func (p *Policy) heuristicFreshness() time.Duration {
 	if !statusCodeCacheableByDefault[p.resp.StatusCode] {
 		return 0
 	}
-	lastModified, ok := p.headerTime("Last-Modified")
-	if !ok {
+	if !p.derived.responseLastModifiedOK {
 		return 0
 	}
 	date := p.responseTime
-	if parsedDate, ok := p.date(); ok {
-		date = parsedDate
+	if p.derived.responseDateOK {
+		date = p.derived.responseDate
 	}
-	ageBasis := date.Sub(lastModified)
+	ageBasis := date.Sub(p.derived.responseLastModified)
 	if ageBasis <= 0 {
 		return 0
 	}
 	return time.Duration(math.Floor(float64(ageBasis) * p.opts.CacheHeuristic))
-}
-
-func (p *Policy) ageHeader() time.Duration {
-	cc := cacheControl{directives: map[string]string{"age": headerGet(p.resp.Header, "Age")}}
-	seconds, _ := cc.delta("age")
-	return time.Duration(seconds) * time.Second
-}
-
-func (p *Policy) date() (time.Time, bool) {
-	return p.headerTime("Date")
 }
 
 func (p *Policy) headerTime(name string) (time.Time, bool) {
@@ -469,25 +483,57 @@ func (p *Policy) headerTime(name string) (time.Time, bool) {
 	return parsed, true
 }
 
+func (p *Policy) rebuildDerived() {
+	p.derived.responseCC = parseCacheControl(headerValues(p.resp.Header, "Cache-Control"))
+	p.derived.responseCacheControlPresent = headerPresent(p.resp.Header, "Cache-Control")
+	p.derived.responsePragmaNoCacheValue = !p.derived.responseCacheControlPresent &&
+		hasHeaderToken(headerValues(p.resp.Header, "Pragma"), "no-cache") &&
+		!p.derived.responseCC.has("no-cache")
+
+	p.derived.responseDate, p.derived.responseDateOK = p.headerTime("Date")
+	p.derived.responseExpires, p.derived.responseExpiresOK = p.headerTime("Expires")
+	p.derived.responseLastModified, p.derived.responseLastModifiedOK = p.headerTime("Last-Modified")
+
+	ageCC := cacheControl{directives: map[string]string{"age": headerGet(p.resp.Header, "Age")}}
+	ageSeconds, _ := ageCC.delta("age")
+	p.derived.responseAge = time.Duration(ageSeconds) * time.Second
+
+	p.derived.varyStar = false
+	p.derived.varyNames = p.derived.varyNames[:0]
+	for _, value := range headerValues(p.resp.Header, "Vary") {
+		for _, name := range splitHTTPList(value) {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			if strings.EqualFold(name, "*") {
+				p.derived.varyStar = true
+				continue
+			}
+			p.derived.varyNames = append(p.derived.varyNames, name)
+		}
+	}
+}
+
 func (p *Policy) requestCacheControl() cacheControl {
 	return parseCacheControl(headerValues(p.req.Header, "Cache-Control"))
 }
 
 func (p *Policy) responseCacheControl() cacheControl {
-	return parseCacheControl(headerValues(p.resp.Header, "Cache-Control"))
+	return p.derived.responseCC
 }
 
-func (p *Policy) responsePragmaNoCache(respCC cacheControl) bool {
-	return !headerPresent(p.resp.Header, "Cache-Control") && hasHeaderToken(headerValues(p.resp.Header, "Pragma"), "no-cache") && !respCC.has("no-cache")
+func (p *Policy) responsePragmaNoCache() bool {
+	return p.derived.responsePragmaNoCacheValue
 }
 
-func (p *Policy) applyIgnoreCargoCult() {
+func (p *Policy) applyIgnoreCargoCult() bool {
 	if !p.opts.IgnoreCargoCult {
-		return
+		return false
 	}
 	cc := p.responseCacheControl()
 	if !cc.has("pre-check") || !cc.has("post-check") {
-		return
+		return false
 	}
 	for _, name := range []string{"pre-check", "post-check", "no-cache", "no-store", "must-revalidate"} {
 		delete(cc.directives, name)
@@ -499,25 +545,20 @@ func (p *Policy) applyIgnoreCargoCult() {
 	}
 	p.resp.Header.Del("Expires")
 	p.resp.Header.Del("Pragma")
+	return true
 }
 
 func (p *Policy) hasVaryStar() bool {
-	return hasHeaderToken(headerValues(p.resp.Header, "Vary"), "*")
+	return p.derived.varyStar
 }
 
 func (p *Policy) varyMatches(req *http.Request) bool {
 	if p.hasVaryStar() {
 		return false
 	}
-	for _, value := range headerValues(p.resp.Header, "Vary") {
-		for _, name := range splitHTTPList(value) {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			if !sameHeaderFieldValue(p.req.Header, req.Header, name) {
-				return false
-			}
+	for _, name := range p.derived.varyNames {
+		if !sameHeaderFieldValue(p.req.Header, req.Header, name) {
+			return false
 		}
 	}
 	return true

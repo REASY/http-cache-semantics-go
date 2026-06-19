@@ -1,0 +1,175 @@
+go test -run '^$' -bench=. -benchmem -count=10 -cpuprofile=tmp/bench-baseline/cpu.out -memprofile=tmp/bench-baseline/mem.out ./...
+goos: darwin
+goarch: arm64
+pkg: github.com/REASY/http-cache-semantics-go
+cpu: Apple M3 Max
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1057 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1104 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1072 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1122 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1060 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1053 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1095 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1138 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1109 ns/op	     808 B/op	      14 allocs/op
+BenchmarkTimeToLiveFreshResponse-14    	 1000000	      1140 ns/op	     808 B/op	      14 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  627292	      1906 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  639456	      1868 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  642922	      1871 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  663373	      1900 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  641580	      2039 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  639219	      1881 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  649861	      1837 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  662121	      1930 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  649940	      1830 ns/op	    1000 B/op	      23 allocs/op
+BenchmarkEvaluateFreshVaryHit-14       	  673134	      1831 ns/op	    1000 B/op	      23 allocs/op
+PASS
+ok  	github.com/REASY/http-cache-semantics-go	23.987s
+go tool pprof -top tmp/bench-baseline/cpu.out
+File: http-cache-semantics-go.test
+Type: cpu
+Time: 2026-06-19 14:05:33 +08
+Duration: 23.68s, Total samples = 23.47s (99.10%)
+Showing nodes accounting for 21.67s, 92.33% of 23.47s total
+Dropped 157 nodes (cum <= 0.12s)
+      flat  flat%   sum%        cum   cum%
+    10.64s 45.33% 45.33%     10.64s 45.33%  runtime.kevent
+     4.25s 18.11% 63.44%      4.25s 18.11%  runtime.madvise
+     1.50s  6.39% 69.83%      1.50s  6.39%  runtime.pthread_cond_wait
+     0.77s  3.28% 73.11%      0.77s  3.28%  runtime.pthread_kill
+     0.69s  2.94% 76.05%      0.69s  2.94%  runtime.pthread_cond_signal
+     0.61s  2.60% 78.65%      0.61s  2.60%  runtime.usleep
+     0.42s  1.79% 80.44%      0.47s  2.00%  internal/runtime/maps.(*Iter).Next
+     0.38s  1.62% 82.06%      0.51s  2.17%  strings.ToLower
+     0.24s  1.02% 83.08%      0.34s  1.45%  internal/runtime/maps.(*Map).getWithoutKeySmallFastStr
+     0.22s  0.94% 84.02%      1.05s  4.47%  github.com/REASY/http-cache-semantics-go.splitHTTPList
+     0.22s  0.94% 84.96%      0.22s  0.94%  net/textproto.validHeaderFieldByte (inline)
+     0.20s  0.85% 85.81%      0.65s  2.77%  strings.(*Builder).WriteRune
+     0.15s  0.64% 86.45%      0.37s  1.58%  net/textproto.CanonicalMIMEHeaderKey
+     0.14s   0.6% 87.05%      0.14s   0.6%  strings.EqualFold
+     0.13s  0.55% 87.60%      0.13s  0.55%  runtime.pthread_cond_timedwait_relative_np
+     0.12s  0.51% 88.11%      0.12s  0.51%  internal/chacha8rand.block
+     0.10s  0.43% 88.54%      0.79s  3.37%  runtime.mallocgc
+     0.08s  0.34% 88.88%      0.39s  1.66%  runtime.mallocgcSmallScanNoHeader
+     0.07s   0.3% 89.18%      0.16s  0.68%  runtime.mallocgcSmallNoscan
+     0.06s  0.26% 89.43%      0.18s  0.77%  internal/runtime/maps.(*Iter).Init
+     0.06s  0.26% 89.69%      0.13s  0.55%  internal/runtime/maps.rand
+     0.05s  0.21% 89.90%      0.40s  1.70%  unicode/utf8.AppendRune (inline)
+     0.04s  0.17% 90.07%      0.22s  0.94%  net/textproto.MIMEHeader.Get
+     0.04s  0.17% 90.24%      0.53s  2.26%  runtime.growslice
+     0.04s  0.17% 90.41%      0.23s  0.98%  runtime.mapaccess1_faststr
+     0.04s  0.17% 90.58%      0.20s  0.85%  time.parse
+     0.03s  0.13% 90.71%      1.73s  7.37%  github.com/REASY/http-cache-semantics-go.(*Policy).freshnessLifetime
+     0.03s  0.13% 90.84%      0.31s  1.32%  github.com/REASY/http-cache-semantics-go.cacheControl.delta
+     0.03s  0.13% 90.97%      0.66s  2.81%  github.com/REASY/http-cache-semantics-go.hasHeaderToken
+     0.03s  0.13% 91.10%      0.57s  2.43%  github.com/REASY/http-cache-semantics-go.headerGet
+     0.03s  0.13% 91.22%      0.29s  1.24%  runtime.mapassign_faststr
+     0.03s  0.13% 91.35%      0.12s  0.51%  runtime.scanObject
+     0.03s  0.13% 91.48%      0.13s  0.55%  runtime.stealWork
+     0.02s 0.085% 91.56%      0.38s  1.62%  github.com/REASY/http-cache-semantics-go.headerPresent (inline)
+     0.02s 0.085% 91.65%      0.19s  0.81%  github.com/REASY/http-cache-semantics-go.joinedHeaderValue
+     0.02s 0.085% 91.73%      0.44s  1.87%  net/textproto.MIMEHeader.Values (inline)
+     0.02s 0.085% 91.82%      0.18s  0.77%  runtime.mapaccess2_faststr
+     0.01s 0.043% 91.86%      0.78s  3.32%  github.com/REASY/http-cache-semantics-go.(*Policy).Age
+     0.01s 0.043% 91.90%      1.01s  4.30%  github.com/REASY/http-cache-semantics-go.(*Policy).Stale
+     0.01s 0.043% 91.95%      1.71s  7.29%  github.com/REASY/http-cache-semantics-go.(*Policy).TimeToLive
+     0.01s 0.043% 91.99%      0.26s  1.11%  github.com/REASY/http-cache-semantics-go.(*Policy).ageHeader
+     0.01s 0.043% 92.03%      0.40s  1.70%  github.com/REASY/http-cache-semantics-go.(*Policy).headerTime
+     0.01s 0.043% 92.07%      1.84s  7.84%  runtime.findRunnable
+     0.01s 0.043% 92.12%      0.92s  3.92%  runtime.gcDrain
+     0.01s 0.043% 92.16%      0.15s  0.64%  runtime.makemap_small
+     0.01s 0.043% 92.20%      0.57s  2.43%  runtime.mapIterStart
+     0.01s 0.043% 92.25%      1.82s  7.75%  runtime.mcall
+     0.01s 0.043% 92.29%      0.73s  3.11%  runtime.morestack
+     0.01s 0.043% 92.33%      0.21s  0.89%  time.Parse
+         0     0% 92.33%      2.67s 11.38%  github.com/REASY/http-cache-semantics-go.(*Policy).Evaluate
+         0     0% 92.33%      0.40s  1.70%  github.com/REASY/http-cache-semantics-go.(*Policy).date (inline)
+         0     0% 92.33%      0.75s  3.20%  github.com/REASY/http-cache-semantics-go.(*Policy).hasVaryStar
+         0     0% 92.33%      1.09s  4.64%  github.com/REASY/http-cache-semantics-go.(*Policy).responseCacheControl
+         0     0% 92.33%      0.15s  0.64%  github.com/REASY/http-cache-semantics-go.(*Policy).responsePragmaNoCache
+         0     0% 92.33%      0.59s  2.51%  github.com/REASY/http-cache-semantics-go.(*Policy).varyMatches
+         0     0% 92.33%      2.67s 11.38%  github.com/REASY/http-cache-semantics-go.BenchmarkEvaluateFreshVaryHit
+         0     0% 92.33%      1.71s  7.29%  github.com/REASY/http-cache-semantics-go.BenchmarkTimeToLiveFreshResponse
+         0     0% 92.33%      0.22s  0.94%  github.com/REASY/http-cache-semantics-go.cacheControl.has (inline)
+         0     0% 92.33%      0.52s  2.22%  github.com/REASY/http-cache-semantics-go.headerValues
+         0     0% 92.33%      1.02s  4.35%  github.com/REASY/http-cache-semantics-go.parseCacheControl
+         0     0% 92.33%      0.42s  1.79%  github.com/REASY/http-cache-semantics-go.sameHeaderFieldValue
+         0     0% 92.33%      0.23s  0.98%  internal/runtime/maps.(*Map).growToSmall
+         0     0% 92.33%      0.14s   0.6%  internal/runtime/maps.NewEmptyMap (inline)
+         0     0% 92.33%      0.22s  0.94%  internal/runtime/maps.newGroups (inline)
+         0     0% 92.33%      0.22s  0.94%  internal/runtime/maps.newarray
+         0     0% 92.33%      0.22s  0.94%  net/http.Header.Get (inline)
+         0     0% 92.33%      0.44s  1.87%  net/http.Header.Values (inline)
+         0     0% 92.33%      0.21s  0.89%  net/http.ParseTime (inline)
+         0     0% 92.33%      0.50s  2.13%  runtime.(*gcControllerState).enlistWorker
+         0     0% 92.33%      4.27s 18.19%  runtime.(*mheap).alloc.func1
+         0     0% 92.33%      4.27s 18.19%  runtime.(*mheap).allocSpan
+         0     0% 92.33%      0.43s  1.83%  runtime.forEachPInternal
+         0     0% 92.33%      0.28s  1.19%  runtime.gcBgMarkWorker
+         0     0% 92.33%      0.93s  3.96%  runtime.gcBgMarkWorker.func2
+         0     0% 92.33%      0.83s  3.54%  runtime.gcDrainMarkWorkerDedicated (inline)
+         0     0% 92.33%      0.35s  1.49%  runtime.gcMarkDone.forEachP.func5
+         0     0% 92.33%     10.69s 45.55%  runtime.gcStart.func4
+         0     0% 92.33%      0.71s  3.03%  runtime.gopreempt_m (inline)
+         0     0% 92.33%      0.71s  3.03%  runtime.goschedImpl
+         0     0% 92.33%      0.53s  2.26%  runtime.lock (inline)
+         0     0% 92.33%      0.53s  2.26%  runtime.lock2
+         0     0% 92.33%      0.53s  2.26%  runtime.lockWithRank (inline)
+         0     0% 92.33%      1.48s  6.31%  runtime.mPark (inline)
+         0     0% 92.33%      0.20s  0.85%  runtime.markroot
+         0     0% 92.33%      0.17s  0.72%  runtime.markroot.func1
+         0     0% 92.33%     10.64s 45.33%  runtime.netpoll
+         0     0% 92.33%      0.22s  0.94%  runtime.newarray
+         0     0% 92.33%      0.12s  0.51%  runtime.newobject
+         0     0% 92.33%      0.72s  3.07%  runtime.newstack
+         0     0% 92.33%      1.48s  6.31%  runtime.notesleep
+         0     0% 92.33%      0.13s  0.55%  runtime.notetsleep
+         0     0% 92.33%      0.13s  0.55%  runtime.notetsleep_internal
+         0     0% 92.33%      0.67s  2.85%  runtime.notewakeup
+         0     0% 92.33%      0.51s  2.17%  runtime.osyield (inline)
+         0     0% 92.33%      1.81s  7.71%  runtime.park_m
+         0     0% 92.33%      0.77s  3.28%  runtime.preemptM
+         0     0% 92.33%      0.31s  1.32%  runtime.preemptall
+         0     0% 92.33%      0.61s  2.60%  runtime.preemptone
+         0     0% 92.33%      1.92s  8.18%  runtime.schedule
+         0     0% 92.33%      1.63s  6.95%  runtime.semasleep
+         0     0% 92.33%      0.69s  2.94%  runtime.semawakeup
+         0     0% 92.33%      0.77s  3.28%  runtime.signalM (inline)
+         0     0% 92.33%     10.75s 45.80%  runtime.startTheWorldWithSema
+         0     0% 92.33%      0.52s  2.22%  runtime.startm
+         0     0% 92.33%      1.53s  6.52%  runtime.stopm
+         0     0% 92.33%      0.16s  0.68%  runtime.suspendG
+         0     0% 92.33%      4.22s 17.98%  runtime.sysUsed (inline)
+         0     0% 92.33%      4.22s 17.98%  runtime.sysUsedOS (inline)
+         0     0% 92.33%     16.50s 70.30%  runtime.systemstack
+         0     0% 92.33%      0.55s  2.34%  runtime.wakep
+         0     0% 92.33%      4.38s 18.66%  testing.(*B).launch
+         0     0% 92.33%      4.38s 18.66%  testing.(*B).runN
+go tool pprof -top -alloc_space tmp/bench-baseline/mem.out
+File: http-cache-semantics-go.test
+Type: alloc_space
+Time: 2026-06-19 14:05:57 +08
+Showing nodes accounting for 14068.17MB, 99.95% of 14075.80MB total
+Dropped 54 nodes (cum <= 70.38MB)
+      flat  flat%   sum%        cum   cum%
+11007.12MB 78.20% 78.20% 12309.14MB 87.45%  github.com/REASY/http-cache-semantics-go.parseCacheControl
+ 1481.02MB 10.52% 88.72%  1481.02MB 10.52%  unicode/utf8.AppendRune (inline)
+  929.51MB  6.60% 95.32%  2410.54MB 17.13%  github.com/REASY/http-cache-semantics-go.splitHTTPList
+  650.52MB  4.62% 99.95%   650.52MB  4.62%  internal/bytealg.MakeNoZero
+         0     0% 99.95%  6258.08MB 44.46%  github.com/REASY/http-cache-semantics-go.(*Policy).Evaluate
+         0     0% 99.95%  2716.02MB 19.30%  github.com/REASY/http-cache-semantics-go.(*Policy).Stale
+         0     0% 99.95%  7810.09MB 55.49%  github.com/REASY/http-cache-semantics-go.(*Policy).TimeToLive
+         0     0% 99.95%  6861.82MB 48.75%  github.com/REASY/http-cache-semantics-go.(*Policy).freshnessLifetime
+         0     0% 99.95%  1216.52MB  8.64%  github.com/REASY/http-cache-semantics-go.(*Policy).hasVaryStar
+         0     0% 99.95% 12015.12MB 85.36%  github.com/REASY/http-cache-semantics-go.(*Policy).responseCacheControl
+         0     0% 99.95%   575.51MB  4.09%  github.com/REASY/http-cache-semantics-go.(*Policy).varyMatches
+         0     0% 99.95%  6258.08MB 44.46%  github.com/REASY/http-cache-semantics-go.BenchmarkEvaluateFreshVaryHit
+         0     0% 99.95%  7811.09MB 55.49%  github.com/REASY/http-cache-semantics-go.BenchmarkTimeToLiveFreshResponse
+         0     0% 99.95%  1216.52MB  8.64%  github.com/REASY/http-cache-semantics-go.hasHeaderToken
+         0     0% 99.95%   311.01MB  2.21%  net/url.(*URL).String
+         0     0% 99.95%   650.52MB  4.62%  strings.(*Builder).Grow
+         0     0% 99.95%  1481.02MB 10.52%  strings.(*Builder).WriteRune
+         0     0% 99.95%   650.52MB  4.62%  strings.(*Builder).grow
+         0     0% 99.95%   339.51MB  2.41%  strings.ToLower
+         0     0% 99.95% 14069.17MB   100%  testing.(*B).launch
+         0     0% 99.95% 14070.19MB   100%  testing.(*B).runN

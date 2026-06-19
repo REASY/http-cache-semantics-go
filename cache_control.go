@@ -11,7 +11,7 @@ type cacheControl struct {
 }
 
 func parseCacheControl(values []string) cacheControl {
-	cc := cacheControl{directives: make(map[string]string)}
+	var cc cacheControl
 	for _, value := range values {
 		for _, part := range splitHTTPList(value) {
 			name, directiveValue, _ := strings.Cut(part, "=")
@@ -28,6 +28,9 @@ func parseCacheControl(values []string) cacheControl {
 				}
 			}
 			if _, exists := cc.directives[name]; !exists {
+				if cc.directives == nil {
+					cc.directives = make(map[string]string)
+				}
 				cc.directives[name] = directiveValue
 			}
 		}
