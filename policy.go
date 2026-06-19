@@ -97,23 +97,16 @@ func NewPolicyWithTimes(req *http.Request, resp *http.Response, requestTime, res
 
 // StoreDecision returns whether this response can be stored.
 func (p *Policy) StoreDecision() StoreDecision {
-	if p == nil {
-		return StoreDecision{Reason: StoreSkipStatus}
-	}
 	return p.decision
 }
 
 // Storable reports whether this response can be stored.
 func (p *Policy) Storable() bool {
-	return p != nil && p.decision.Storable
+	return p.decision.Storable
 }
 
 // Age returns the current age using RFC 9111 section 4.2.3.
 func (p *Policy) Age(now time.Time) time.Duration {
-	if p == nil {
-		return 0
-	}
-
 	apparentAge := time.Duration(0)
 	if p.derived.responseDateOK {
 		if d := p.responseTime.Sub(p.derived.responseDate); d > 0 {
@@ -140,9 +133,6 @@ func (p *Policy) Age(now time.Time) time.Duration {
 
 // TimeToLive returns the remaining freshness lifetime at now.
 func (p *Policy) TimeToLive(now time.Time) time.Duration {
-	if p == nil {
-		return 0
-	}
 	ageRemaining := p.freshnessLifetime() - p.Age(now)
 	ttl := ageRemaining
 	respCC := p.responseCacheControl()
@@ -160,9 +150,6 @@ func (p *Policy) TimeToLive(now time.Time) time.Duration {
 
 // Stale reports whether the response is stale at now.
 func (p *Policy) Stale(now time.Time) bool {
-	if p == nil {
-		return true
-	}
 	return p.Age(now) >= p.freshnessLifetime()
 }
 
@@ -174,7 +161,7 @@ func (p *Policy) SatisfiesWithoutRevalidation(req *http.Request, now time.Time) 
 
 // Evaluate describes whether req can use this stored response.
 func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
-	if p == nil || req == nil || req.URL == nil {
+	if req == nil || req.URL == nil {
 		return EvaluateResult{Revalidate: true}
 	}
 	if !p.Storable() || req.Method != p.req.Method || req.URL.String() != p.req.URL {
@@ -227,9 +214,6 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 // ResponseHeaders returns cached response headers with hop-by-hop fields
 // removed and Age recalculated.
 func (p *Policy) ResponseHeaders(now time.Time) http.Header {
-	if p == nil {
-		return http.Header{}
-	}
 	headers := cloneHeader(p.resp.Header)
 	for name := range hopByHopHeaders(headers) {
 		headers.Del(name)
@@ -249,9 +233,6 @@ func (p *Policy) ResponseHeaders(now time.Time) http.Header {
 
 // RevalidationHeaders returns request headers for a conditional revalidation.
 func (p *Policy) RevalidationHeaders(req *http.Request) http.Header {
-	if p == nil {
-		return http.Header{}
-	}
 	headers := http.Header{}
 	if req != nil {
 		headers = cloneHeader(req.Header)
@@ -293,9 +274,6 @@ func (p *Policy) RevalidationHeaders(req *http.Request) http.Header {
 // AfterResponse evaluates a validation response and returns the policy to use
 // going forward.
 func (p *Policy) AfterResponse(req *http.Request, resp *http.Response, now time.Time) (*RevalidationResult, error) {
-	if p == nil {
-		return nil, errors.New("cachepolicy: nil policy")
-	}
 	if req == nil {
 		return nil, errors.New("cachepolicy: nil request")
 	}

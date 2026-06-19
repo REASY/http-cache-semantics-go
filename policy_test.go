@@ -252,7 +252,7 @@ func TestFreshnessLifetimePrecedenceAndPrivateProxyRevalidate(t *testing.T) {
 	}
 }
 
-func TestPolicyConstructorAndNilReadMethods(t *testing.T) {
+func TestPolicyConstructorRejectsInvalidInputs(t *testing.T) {
 	req := newRequest(t, http.MethodGet, "https://example.com/resource", nil)
 	resp := newResponse(200, http.Header{"Cache-Control": {"max-age=60"}})
 
@@ -275,13 +275,6 @@ func TestPolicyConstructorAndNilReadMethods(t *testing.T) {
 		t.Fatalf("nil request URL should error")
 	}
 
-	var nilPolicy *Policy
-	if nilPolicy.Storable() || nilPolicy.TimeToLive(testBaseTime) != 0 || !nilPolicy.Stale(testBaseTime) {
-		t.Fatalf("nil policy read methods returned unsafe defaults")
-	}
-	if got := nilPolicy.Evaluate(req, testBaseTime); got != (EvaluateResult{Revalidate: true}) {
-		t.Fatalf("nil policy Evaluate = %+v, want revalidate", got)
-	}
 }
 
 func TestResponseHeadersRemoveHopByHopAndRefreshAge(t *testing.T) {
@@ -398,19 +391,6 @@ func TestDefensiveErrorPathsAndMalformedHeaders(t *testing.T) {
 		t.Fatalf("malformed Age/Date current age = %s, want 0", got)
 	}
 
-	var nilPolicy *Policy
-	if got := nilPolicy.StoreDecision(); got.Reason != StoreSkipStatus {
-		t.Fatalf("nil policy StoreDecision = %+v, want status skip", got)
-	}
-	if got := nilPolicy.ResponseHeaders(testBaseTime); len(got) != 0 {
-		t.Fatalf("nil policy ResponseHeaders = %v, want empty", got)
-	}
-	if got := nilPolicy.RevalidationHeaders(req); len(got) != 0 {
-		t.Fatalf("nil policy RevalidationHeaders = %v, want empty", got)
-	}
-	if _, err := nilPolicy.MarshalJSON(); err == nil {
-		t.Fatalf("nil policy MarshalJSON should error")
-	}
 	if _, err := FromJSON([]byte(`not-json`)); err == nil {
 		t.Fatalf("invalid JSON should error")
 	}
@@ -418,9 +398,6 @@ func TestDefensiveErrorPathsAndMalformedHeaders(t *testing.T) {
 		t.Fatalf("invalid policy snapshot should error")
 	}
 
-	if _, err := nilPolicy.AfterResponse(req, resp, testBaseTime); err == nil {
-		t.Fatalf("nil policy AfterResponse should error")
-	}
 	if _, err := p.AfterResponse(nil, resp, testBaseTime); err == nil {
 		t.Fatalf("nil request AfterResponse should error")
 	}

@@ -19,7 +19,7 @@ type policyJSON struct {
 
 // MarshalJSON marshals the policy to the versioned Go schema.
 func (p *Policy) MarshalJSON() ([]byte, error) {
-	if p == nil || !p.initialized {
+	if !p.initialized {
 		return nil, errors.New("cachepolicy: cannot marshal uninitialized policy")
 	}
 	return json.Marshal(policyJSON{
