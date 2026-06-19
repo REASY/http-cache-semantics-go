@@ -69,6 +69,7 @@ func NewPolicyWithTimes(req *http.Request, resp *http.Response, requestTime, res
 		requestTime:  requestTime,
 		responseTime: responseTime,
 	}
+	p.applyIgnoreCargoCult()
 	p.decision = p.computeStoreDecision()
 	return p, nil
 }
@@ -121,7 +122,15 @@ func (p *Policy) TimeToLive(now time.Time) time.Duration {
 	if p == nil {
 		return 0
 	}
-	ttl := p.freshnessLifetime() - p.Age(now)
+	ageRemaining := p.freshnessLifetime() - p.Age(now)
+	ttl := ageRemaining
+	respCC := p.responseCacheControl()
+	if seconds, ok := respCC.delta("stale-if-error"); ok && ageRemaining+time.Duration(seconds)*time.Second > ttl {
+		ttl = ageRemaining + time.Duration(seconds)*time.Second
+	}
+	if seconds, ok := respCC.delta("stale-while-revalidate"); ok && ageRemaining+time.Duration(seconds)*time.Second > ttl {
+		ttl = ageRemaining + time.Duration(seconds)*time.Second
+	}
 	if ttl < 0 {
 		return 0
 	}
@@ -150,6 +159,9 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 	if !p.Storable() || req.Method != p.req.Method || req.URL.String() != p.req.URL {
 		return EvaluateResult{Revalidate: true}
 	}
+	if !sameHeaderFieldValue(p.req.Header, req.Header, "Host") {
+		return EvaluateResult{Revalidate: true}
+	}
 	if !p.varyMatches(req) {
 		return EvaluateResult{Revalidate: true}
 	}
@@ -173,6 +185,16 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 	if !p.Stale(now) {
 		return EvaluateResult{UseStored: true}
 	}
+	if reqCC.has("max-stale") {
+		staleBy := age - p.freshnessLifetime()
+		maxStaleValue := reqCC.value("max-stale")
+		if maxStaleValue == "" {
+			return EvaluateResult{UseStored: true}
+		}
+		if seconds, ok := reqCC.delta("max-stale"); ok && staleBy < time.Duration(seconds)*time.Second {
+			return EvaluateResult{UseStored: true}
+		}
+	}
 	if swr, ok := respCC.delta("stale-while-revalidate"); ok {
 		if age < p.freshnessLifetime()+time.Duration(swr)*time.Second {
 			return EvaluateResult{UseStored: true, Asynchronous: true}
@@ -190,6 +212,14 @@ func (p *Policy) ResponseHeaders(now time.Time) http.Header {
 	headers := cloneHeader(p.resp.Header)
 	for name := range hopByHopHeaders(headers) {
 		headers.Del(name)
+	}
+	filterWarnings(headers)
+	if p.shouldAddHeuristicWarning(now) {
+		if existing := headers.Get("Warning"); existing != "" {
+			headers.Set("Warning", existing+`, 113 - "rfc7234 5.5.4"`)
+		} else {
+			headers.Set("Warning", `113 - "rfc7234 5.5.4"`)
+		}
 	}
 	headers.Set("Age", strconv.FormatInt(int64(p.Age(now)/time.Second), 10))
 	headers.Set("Date", now.UTC().Format(http.TimeFormat))
@@ -249,6 +279,14 @@ func (p *Policy) AfterResponse(req *http.Request, resp *http.Response, now time.
 		return nil, errors.New("cachepolicy: nil request")
 	}
 	if resp == nil {
+		if p.staleIfErrorAllows(now) {
+			return &RevalidationResult{
+				Modified: false,
+				Matches:  true,
+				Policy:   p,
+				Headers:  p.ResponseHeaders(now),
+			}, nil
+		}
 		return nil, errors.New("cachepolicy: nil response")
 	}
 
@@ -342,7 +380,7 @@ func (p *Policy) hasExplicitExpiration(respCC cacheControl) bool {
 
 func (p *Policy) freshnessLifetime() time.Duration {
 	respCC := p.responseCacheControl()
-	if respCC.has("no-cache") {
+	if !p.Storable() || respCC.has("no-cache") || p.responsePragmaNoCache(respCC) {
 		return 0
 	}
 	if !p.opts.Private && p.hasVaryStar() {
@@ -439,6 +477,30 @@ func (p *Policy) responseCacheControl() cacheControl {
 	return parseCacheControl(headerValues(p.resp.Header, "Cache-Control"))
 }
 
+func (p *Policy) responsePragmaNoCache(respCC cacheControl) bool {
+	return !headerPresent(p.resp.Header, "Cache-Control") && hasHeaderToken(headerValues(p.resp.Header, "Pragma"), "no-cache") && !respCC.has("no-cache")
+}
+
+func (p *Policy) applyIgnoreCargoCult() {
+	if !p.opts.IgnoreCargoCult {
+		return
+	}
+	cc := p.responseCacheControl()
+	if !cc.has("pre-check") || !cc.has("post-check") {
+		return
+	}
+	for _, name := range []string{"pre-check", "post-check", "no-cache", "no-store", "must-revalidate"} {
+		delete(cc.directives, name)
+	}
+	if len(cc.directives) == 0 {
+		p.resp.Header.Del("Cache-Control")
+	} else {
+		p.resp.Header.Set("Cache-Control", cc.String())
+	}
+	p.resp.Header.Del("Expires")
+	p.resp.Header.Del("Pragma")
+}
+
 func (p *Policy) hasVaryStar() bool {
 	return hasHeaderToken(headerValues(p.resp.Header, "Vary"), "*")
 }
@@ -453,12 +515,21 @@ func (p *Policy) varyMatches(req *http.Request) bool {
 			if name == "" {
 				continue
 			}
-			if joinedHeaderValue(p.req.Header, name) != joinedHeaderValue(req.Header, name) {
+			if !sameHeaderFieldValue(p.req.Header, req.Header, name) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func sameHeaderFieldValue(a, b http.Header, name string) bool {
+	aPresent := headerPresent(a, name)
+	bPresent := headerPresent(b, name)
+	if aPresent != bPresent {
+		return false
+	}
+	return joinedHeaderValue(a, name) == joinedHeaderValue(b, name)
 }
 
 func (p *Policy) revalidationRequestMatches(req *http.Request) bool {
@@ -489,6 +560,10 @@ func (p *Policy) staleIfErrorApplies(status int, now time.Time) bool {
 	if status < 500 || status > 599 {
 		return false
 	}
+	return p.staleIfErrorAllows(now)
+}
+
+func (p *Policy) staleIfErrorAllows(now time.Time) bool {
 	seconds, ok := p.responseCacheControl().delta("stale-if-error")
 	if !ok {
 		return false
@@ -508,6 +583,9 @@ func (p *Policy) revalidationMatches(resp *http.Response) bool {
 	}
 	if storedETag != "" && newETag != "" {
 		return stripWeakETag(storedETag) == stripWeakETag(newETag)
+	}
+	if storedETag != "" {
+		return false
 	}
 	if storedLM := headerGet(p.resp.Header, "Last-Modified"); storedLM != "" {
 		return storedLM == headerGet(resp.Header, "Last-Modified")
@@ -558,4 +636,37 @@ func strongETagList(value string) string {
 		strong = append(strong, etag)
 	}
 	return strings.Join(strong, ", ")
+}
+
+func filterWarnings(headers http.Header) {
+	warnings := headerValues(headers, "Warning")
+	if len(warnings) == 0 {
+		return
+	}
+	var kept []string
+	for _, value := range warnings {
+		for _, warning := range splitHTTPList(value) {
+			warning = strings.TrimSpace(warning)
+			if warning == "" || isOneHundredLevelWarning(warning) {
+				continue
+			}
+			kept = append(kept, warning)
+		}
+	}
+	headers.Del("Warning")
+	if len(kept) > 0 {
+		headers.Set("Warning", strings.Join(kept, ", "))
+	}
+}
+
+func isOneHundredLevelWarning(warning string) bool {
+	warning = strings.TrimSpace(warning)
+	return len(warning) >= 3 && warning[0] == '1' && warning[1] >= '0' && warning[1] <= '9' && warning[2] >= '0' && warning[2] <= '9'
+}
+
+func (p *Policy) shouldAddHeuristicWarning(now time.Time) bool {
+	if p.hasExplicitExpiration(p.responseCacheControl()) {
+		return false
+	}
+	return p.Age(now) > 24*time.Hour && p.freshnessLifetime() > 24*time.Hour
 }

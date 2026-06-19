@@ -18,6 +18,15 @@ func joinedHeaderValue(h http.Header, name string) string {
 	return strings.Join(headerValues(h, name), ", ")
 }
 
+func headerPresent(h http.Header, name string) bool {
+	for key := range h {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func headerGet(h http.Header, name string) string {
 	if value := h.Get(name); value != "" {
 		return value

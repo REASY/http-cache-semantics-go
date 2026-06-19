@@ -1,6 +1,7 @@
 package cachepolicy
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -61,6 +62,27 @@ func (cc cacheControl) delta(name string) (int64, bool) {
 		return 0, true
 	}
 	return seconds, true
+}
+
+func (cc cacheControl) String() string {
+	if len(cc.directives) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cc.directives))
+	for key := range cc.directives {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value := cc.directives[key]
+		if value == "" {
+			parts = append(parts, key)
+		} else {
+			parts = append(parts, key+"="+value)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func splitHTTPList(value string) []string {
