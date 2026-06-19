@@ -9,7 +9,12 @@ import (
 
 var testBaseTime = time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 
-func newRequest(t *testing.T, method, url string, headers http.Header) *http.Request {
+type testHelper interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+func newRequest(t testHelper, method, url string, headers http.Header) *http.Request {
 	t.Helper()
 
 	req, err := http.NewRequest(method, url, nil)
@@ -27,7 +32,7 @@ func newResponse(status int, headers http.Header) *http.Response {
 	}
 }
 
-func newTestPolicy(t *testing.T, req *http.Request, resp *http.Response, opts Options) *Policy {
+func newTestPolicy(t testHelper, req *http.Request, resp *http.Response, opts Options) *Policy {
 	t.Helper()
 
 	p, err := NewPolicyWithTimes(req, resp, testBaseTime, testBaseTime, opts)
@@ -51,11 +56,17 @@ func TestStoreDecisionSharedCacheSafetyAndExplicitFreshness(t *testing.T) {
 		reason StoreSkipReason
 	}{
 		{
-			name:   "post method is not storable",
+			name:   "post without explicit freshness is not storable",
 			req:    newRequest(t, http.MethodPost, "https://example.com/resource", nil),
-			resp:   newResponse(200, http.Header{"Cache-Control": {"max-age=60"}}),
+			resp:   newResponse(200, nil),
 			want:   false,
 			reason: StoreSkipMethod,
+		},
+		{
+			name: "post with explicit freshness is storable",
+			req:  newRequest(t, http.MethodPost, "https://example.com/resource", nil),
+			resp: newResponse(200, http.Header{"Cache-Control": {"public, max-age=60"}}),
+			want: true,
 		},
 		{
 			name:   "partial content is not an understood storable status",

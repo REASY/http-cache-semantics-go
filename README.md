@@ -94,3 +94,11 @@ make build
 make vet
 make test
 ```
+
+Run parity and hardening checks:
+
+```sh
+make diff
+make fuzz
+make bench
+```

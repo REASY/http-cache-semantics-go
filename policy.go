@@ -192,6 +192,7 @@ func (p *Policy) ResponseHeaders(now time.Time) http.Header {
 		headers.Del(name)
 	}
 	headers.Set("Age", strconv.FormatInt(int64(p.Age(now)/time.Second), 10))
+	headers.Set("Date", now.UTC().Format(http.TimeFormat))
 	return headers
 }
 
@@ -204,10 +205,35 @@ func (p *Policy) RevalidationHeaders(req *http.Request) http.Header {
 	if req != nil {
 		headers = cloneHeader(req.Header)
 	}
-	if etag := headerGet(p.resp.Header, "ETag"); etag != "" {
-		headers.Set("If-None-Match", etag)
+	for name := range hopByHopHeaders(headers) {
+		headers.Del(name)
 	}
-	if lastModified := headerGet(p.resp.Header, "Last-Modified"); lastModified != "" {
+	headers.Del("If-Range")
+	if req == nil || !p.revalidationRequestMatches(req) || !p.Storable() {
+		headers.Del("If-None-Match")
+		headers.Del("If-Modified-Since")
+		return headers
+	}
+
+	if etag := headerGet(p.resp.Header, "ETag"); etag != "" {
+		if incoming := headers.Get("If-None-Match"); incoming != "" {
+			headers.Set("If-None-Match", incoming+", "+etag)
+		} else {
+			headers.Set("If-None-Match", etag)
+		}
+	}
+
+	if p.revalidationForbidsWeakValidators(headers) {
+		headers.Del("If-Modified-Since")
+		if incoming := headers.Get("If-None-Match"); incoming != "" {
+			strong := strongETagList(incoming)
+			if strong == "" {
+				headers.Del("If-None-Match")
+			} else {
+				headers.Set("If-None-Match", strong)
+			}
+		}
+	} else if lastModified := headerGet(p.resp.Header, "Last-Modified"); lastModified != "" && headers.Get("If-Modified-Since") == "" {
 		headers.Set("If-Modified-Since", lastModified)
 	}
 	return headers
@@ -268,7 +294,8 @@ func (p *Policy) AfterResponse(req *http.Request, resp *http.Response, now time.
 }
 
 func (p *Policy) computeStoreDecision() StoreDecision {
-	if p.req.Method != http.MethodGet && p.req.Method != http.MethodHead {
+	respCC := p.responseCacheControl()
+	if p.req.Method != http.MethodGet && p.req.Method != http.MethodHead && (p.req.Method != http.MethodPost || !p.hasExplicitExpiration(respCC)) {
 		return StoreDecision{Reason: StoreSkipMethod}
 	}
 	if !understoodStatuses[p.resp.StatusCode] {
@@ -276,7 +303,6 @@ func (p *Policy) computeStoreDecision() StoreDecision {
 	}
 
 	reqCC := p.requestCacheControl()
-	respCC := p.responseCacheControl()
 	if reqCC.has("no-store") {
 		return StoreDecision{Reason: StoreSkipRequestNoStore}
 	}
@@ -305,6 +331,13 @@ func (p *Policy) hasExplicitFreshness(respCC cacheControl) bool {
 		return true
 	}
 	return statusCodeCacheableByDefault[p.resp.StatusCode]
+}
+
+func (p *Policy) hasExplicitExpiration(respCC cacheControl) bool {
+	if !p.opts.Private && respCC.has("s-maxage") {
+		return true
+	}
+	return respCC.has("max-age") || headerGet(p.resp.Header, "Expires") != ""
 }
 
 func (p *Policy) freshnessLifetime() time.Duration {
@@ -428,6 +461,30 @@ func (p *Policy) varyMatches(req *http.Request) bool {
 	return true
 }
 
+func (p *Policy) revalidationRequestMatches(req *http.Request) bool {
+	if req == nil || req.URL == nil {
+		return false
+	}
+	methodMatches := req.Method == "" || req.Method == p.req.Method || req.Method == http.MethodHead
+	if !methodMatches {
+		return false
+	}
+	if p.req.URL != "" && req.URL.String() != p.req.URL {
+		return false
+	}
+	if joinedHeaderValue(p.req.Header, "Host") != "" && joinedHeaderValue(p.req.Header, "Host") != joinedHeaderValue(req.Header, "Host") {
+		return false
+	}
+	return p.varyMatches(req)
+}
+
+func (p *Policy) revalidationForbidsWeakValidators(headers http.Header) bool {
+	return headerGet(headers, "Accept-Ranges") != "" ||
+		headerGet(headers, "If-Match") != "" ||
+		headerGet(headers, "If-Unmodified-Since") != "" ||
+		(p.req.Method != "" && p.req.Method != http.MethodGet)
+}
+
 func (p *Policy) staleIfErrorApplies(status int, now time.Time) bool {
 	if status < 500 || status > 599 {
 		return false
@@ -489,4 +546,16 @@ func stripWeakETag(value string) string {
 		return strings.TrimSpace(strings.TrimPrefix(value, "W/"))
 	}
 	return value
+}
+
+func strongETagList(value string) string {
+	var strong []string
+	for _, etag := range splitHTTPList(value) {
+		etag = strings.TrimSpace(etag)
+		if etag == "" || isWeakETag(etag) {
+			continue
+		}
+		strong = append(strong, etag)
+	}
+	return strings.Join(strong, ", ")
 }

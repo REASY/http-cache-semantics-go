@@ -58,6 +58,7 @@ func hasHeaderToken(values []string, want string) bool {
 func hopByHopHeaders(headers http.Header) map[string]bool {
 	remove := map[string]bool{
 		"Connection":          true,
+		"Date":                true,
 		"Keep-Alive":          true,
 		"Proxy-Authenticate":  true,
 		"Proxy-Authorization": true,

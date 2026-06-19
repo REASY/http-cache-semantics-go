@@ -55,6 +55,75 @@ func TestRevalidationHeadersAndAfterResponseMergeMatching304(t *testing.T) {
 	}
 }
 
+func TestRevalidationHeadersMatchResourceAndMergeValidators(t *testing.T) {
+	req := newRequest(t, http.MethodGet, "https://www.w3c.org/Protocols/rfc2616/rfc2616-sec14.html", http.Header{
+		"Connection": {"close"},
+		"Host":       {"www.w3c.org"},
+		"X-Custom":   {"yes"},
+	})
+	resp := newResponse(200, http.Header{
+		"Cache-Control": {"max-age=111"},
+		"ETag":          {`"123456789"`},
+		"Last-Modified": {"Tue, 15 Nov 1994 12:45:26 GMT"},
+	})
+	p := newTestPolicy(t, req, resp, DefaultOptions())
+
+	head := newRequest(t, http.MethodHead, req.URL.String(), req.Header)
+	headers := p.RevalidationHeaders(head)
+	if got := headers.Get("Connection"); got != "" {
+		t.Fatalf("Connection retained in revalidation headers: %q", got)
+	}
+	if got := headers.Get("X-Custom"); got != "yes" {
+		t.Fatalf("X-Custom = %q, want yes", got)
+	}
+	if got := headers.Get("If-None-Match"); got != `"123456789"` {
+		t.Fatalf("HEAD If-None-Match = %q, want stored validator", got)
+	}
+
+	mismatch := newRequest(t, http.MethodPost, req.URL.String(), req.Header)
+	mismatch.Header.Set("If-None-Match", `"incoming"`)
+	mismatch.Header.Set("If-Modified-Since", "yesterday")
+	headers = p.RevalidationHeaders(mismatch)
+	if got := headers.Get("If-None-Match"); got != "" {
+		t.Fatalf("method mismatch retained If-None-Match = %q", got)
+	}
+	if got := headers.Get("If-Modified-Since"); got != "" {
+		t.Fatalf("method mismatch retained If-Modified-Since = %q", got)
+	}
+
+	incoming := newRequest(t, http.MethodGet, req.URL.String(), http.Header{
+		"Host":          {"www.w3c.org"},
+		"If-None-Match": {`"foo", "bar"`},
+	})
+	headers = p.RevalidationHeaders(incoming)
+	if got := headers.Get("If-None-Match"); got != `"foo", "bar", "123456789"` {
+		t.Fatalf("merged If-None-Match = %q", got)
+	}
+	if got := headers.Get("If-Modified-Since"); got != "Tue, 15 Nov 1994 12:45:26 GMT" {
+		t.Fatalf("If-Modified-Since = %q", got)
+	}
+}
+
+func TestRevalidationHeadersFilterWeakValidatorsWhenNonGETValidationForbidsThem(t *testing.T) {
+	req := newRequest(t, http.MethodPost, "https://example.com/resource", http.Header{
+		"If-None-Match": {`W/"weak", "strong", W/"weak2"`},
+	})
+	resp := newResponse(200, http.Header{
+		"Cache-Control": {"public, max-age=111"},
+		"ETag":          {`"123456789"`},
+		"Last-Modified": {"Tue, 15 Nov 1994 12:45:26 GMT"},
+	})
+	p := newTestPolicy(t, req, resp, DefaultOptions())
+
+	headers := p.RevalidationHeaders(req)
+	if got := headers.Get("If-None-Match"); got != `"strong", "123456789"` {
+		t.Fatalf("filtered If-None-Match = %q", got)
+	}
+	if got := headers.Get("If-Modified-Since"); got != "" {
+		t.Fatalf("non-GET validation retained If-Modified-Since = %q", got)
+	}
+}
+
 func TestAfterResponseReportsNonMatching304AndStaleIfError(t *testing.T) {
 	req := newRequest(t, http.MethodGet, "https://example.com/resource", nil)
 	p := newTestPolicy(t, req, newResponse(200, http.Header{

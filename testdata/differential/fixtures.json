@@ -1,0 +1,356 @@
+[
+  {
+    "name": "basic-max-age-hit",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "etag": "\"abc\"",
+        "connection": "x-hop",
+        "x-hop": "drop",
+        "x-origin": "keep"
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:10Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 50000,
+      "satisfiesWithoutRevalidation": true,
+      "revalidationHeaders": {
+        "host": "example.com",
+        "if-none-match": "\"abc\""
+      },
+      "responseHeaders": {
+        "age": "10",
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:10 GMT",
+        "etag": "\"abc\"",
+        "x-origin": "keep"
+      }
+    }
+  },
+  {
+    "name": "vary-mismatch-revalidates",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "accept-encoding": "gzip",
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "etag": "\"vary\"",
+        "vary": "accept-encoding"
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "accept-encoding": "br",
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:10Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 50000,
+      "satisfiesWithoutRevalidation": false,
+      "revalidationHeaders": {
+        "accept-encoding": "br",
+        "host": "example.com"
+      },
+      "responseHeaders": {
+        "age": "10",
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:10 GMT",
+        "etag": "\"vary\"",
+        "vary": "accept-encoding"
+      }
+    }
+  },
+  {
+    "name": "post-explicit-freshness-storable",
+    "request": {
+      "method": "POST",
+      "url": "https://example.com/form",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "public, max-age=30",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "etag": "\"post\""
+      }
+    },
+    "new_request": {
+      "method": "POST",
+      "url": "https://example.com/form",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:05Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 25000,
+      "satisfiesWithoutRevalidation": true,
+      "revalidationHeaders": {
+        "host": "example.com",
+        "if-none-match": "\"post\""
+      },
+      "responseHeaders": {
+        "age": "5",
+        "cache-control": "public, max-age=30",
+        "date": "Fri, 19 Jun 2026 12:00:05 GMT",
+        "etag": "\"post\""
+      }
+    }
+  },
+  {
+    "name": "shared-authorization-smaxage",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/private",
+      "headers": {
+        "authorization": "Bearer token",
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=0, s-maxage=12",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT"
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/private",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:05Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 7000,
+      "satisfiesWithoutRevalidation": true,
+      "revalidationHeaders": {
+        "host": "example.com"
+      },
+      "responseHeaders": {
+        "age": "5",
+        "cache-control": "max-age=0, s-maxage=12",
+        "date": "Fri, 19 Jun 2026 12:00:05 GMT"
+      }
+    }
+  },
+  {
+    "name": "request-no-cache-revalidates",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "etag": "\"nc\""
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/data",
+      "headers": {
+        "cache-control": "no-cache",
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:05Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 55000,
+      "satisfiesWithoutRevalidation": false,
+      "revalidationHeaders": {
+        "cache-control": "no-cache",
+        "host": "example.com",
+        "if-none-match": "\"nc\""
+      },
+      "responseHeaders": {
+        "age": "5",
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:05 GMT",
+        "etag": "\"nc\""
+      }
+    }
+  },
+  {
+    "name": "shared-set-cookie-zero-freshness",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/cookie",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "set-cookie": "sid=abc"
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/cookie",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:01Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 0,
+      "satisfiesWithoutRevalidation": false,
+      "revalidationHeaders": {
+        "host": "example.com"
+      },
+      "responseHeaders": {
+        "age": "1",
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:01 GMT",
+        "set-cookie": "sid=abc"
+      }
+    }
+  },
+  {
+    "name": "revalidation-merges-incoming-validators",
+    "request": {
+      "method": "GET",
+      "url": "https://example.com/etag",
+      "headers": {
+        "host": "example.com"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:00 GMT",
+        "etag": "\"stored\"",
+        "last-modified": "Tue, 15 Nov 1994 12:45:26 GMT"
+      }
+    },
+    "new_request": {
+      "method": "GET",
+      "url": "https://example.com/etag",
+      "headers": {
+        "host": "example.com",
+        "if-none-match": "\"incoming\""
+      }
+    },
+    "options": {
+      "shared": true,
+      "cacheHeuristic": 0.1,
+      "immutableMinTimeToLive": 86400000,
+      "ignoreCargoCult": false
+    },
+    "request_time": "2026-06-19T12:00:00Z",
+    "response_time": "2026-06-19T12:00:00Z",
+    "now": "2026-06-19T12:00:05Z",
+    "expected": {
+      "storable": true,
+      "timeToLive": 55000,
+      "satisfiesWithoutRevalidation": true,
+      "revalidationHeaders": {
+        "host": "example.com",
+        "if-modified-since": "Tue, 15 Nov 1994 12:45:26 GMT",
+        "if-none-match": "\"incoming\", \"stored\""
+      },
+      "responseHeaders": {
+        "age": "5",
+        "cache-control": "max-age=60",
+        "date": "Fri, 19 Jun 2026 12:00:05 GMT",
+        "etag": "\"stored\"",
+        "last-modified": "Tue, 15 Nov 1994 12:45:26 GMT"
+      }
+    }
+  }
+]
