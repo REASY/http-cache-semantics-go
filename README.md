@@ -77,6 +77,9 @@ differences:
 - Age uses the full RFC 9111 section 4.2.3 corrected-initial-age algorithm.
 - Options use `Private bool` instead of upstream's `shared` field so the zero
   value is shared-cache safe.
+- `Options.ImmutableMinTimeToLive == nil` means the upstream default 24h floor;
+  set it to a non-nil zero `time.Duration` to match upstream's
+  `immutableMinTimeToLive: 0` behavior and disable the floor.
 - `Surrogate-Control` and `only-if-cached` synthesis are not implemented.
 
 ## Development

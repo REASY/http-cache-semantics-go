@@ -148,10 +148,11 @@ func (m differentialMessage) httpResponse() *http.Response {
 }
 
 func (o differentialOptions) goOptions() Options {
+	immutableMinTimeToLive := time.Duration(o.ImmutableMinTimeToLive) * time.Millisecond
 	return Options{
 		Private:                !o.Shared,
 		CacheHeuristic:         o.CacheHeuristic,
-		ImmutableMinTimeToLive: time.Duration(o.ImmutableMinTimeToLive) * time.Millisecond,
+		ImmutableMinTimeToLive: &immutableMinTimeToLive,
 		IgnoreCargoCult:        o.IgnoreCargoCult,
 	}
 }

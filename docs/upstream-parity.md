@@ -17,4 +17,3 @@ Behavioral reference: `http-cache-semantics` 4.2.0.
 
 - Full RFC 9111 current-age calculation can make old `Date` values affect freshness. Upstream's simplified age algorithm ignores that clock-skew path.
 - Go JSON serialization is versioned and intentionally not compatible with upstream `toObject()`/`fromObject()`.
-- `Options.ImmutableMinTimeToLive == 0` uses the Go default through `DefaultOptions()`/normalization. Upstream allows zero to disable the immutable floor.

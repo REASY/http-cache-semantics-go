@@ -240,6 +240,16 @@ func TestFreshnessLifetimePrecedenceAndPrivateProxyRevalidate(t *testing.T) {
 	if got := immutable.TimeToLive(testBaseTime); got != 24*time.Hour {
 		t.Fatalf("immutable TTL = %s, want 24h floor", got)
 	}
+
+	zeroImmutableFloor := time.Duration(0)
+	immutableOpts := DefaultOptions()
+	immutableOpts.ImmutableMinTimeToLive = &zeroImmutableFloor
+	immutableWithoutFloor := newTestPolicy(t, req, newResponse(200, http.Header{
+		"Cache-Control": {"immutable, max-age=1"},
+	}), immutableOpts)
+	if got := immutableWithoutFloor.TimeToLive(testBaseTime); got != time.Second {
+		t.Fatalf("immutable TTL with zero floor = %s, want 1s", got)
+	}
 }
 
 func TestPolicyConstructorAndNilReadMethods(t *testing.T) {
@@ -351,6 +361,28 @@ func TestJSONRoundTripPreservesDecisionsAndRejectsInvalidRestore(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &initialized); err == nil {
 		t.Fatalf("second unmarshal into initialized policy should fail")
+	}
+}
+
+func TestJSONRoundTripPreservesExplicitZeroImmutableFloor(t *testing.T) {
+	req := newRequest(t, http.MethodGet, "https://example.com/resource", nil)
+	resp := newResponse(200, http.Header{"Cache-Control": {"immutable, max-age=1"}})
+	zeroImmutableFloor := time.Duration(0)
+	opts := DefaultOptions()
+	opts.ImmutableMinTimeToLive = &zeroImmutableFloor
+
+	p := newTestPolicy(t, req, resp, opts)
+	data, err := p.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	restored, err := FromJSON(data)
+	if err != nil {
+		t.Fatalf("FromJSON: %v", err)
+	}
+
+	if got := restored.TimeToLive(testBaseTime); got != time.Second {
+		t.Fatalf("restored immutable TTL with zero floor = %s, want 1s", got)
 	}
 }
 

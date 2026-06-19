@@ -134,8 +134,10 @@ type Options struct {
 	CacheHeuristic float64
 
 	// ImmutableMinTimeToLive is the minimum freshness lifetime applied to
-	// responses marked Cache-Control: immutable. Upstream default 24h.
-	ImmutableMinTimeToLive time.Duration
+	// responses marked Cache-Control: immutable. Nil uses the upstream default
+	// 24h; a non-nil zero disables the floor, matching upstream's explicit
+	// immutableMinTimeToLive: 0 option.
+	ImmutableMinTimeToLive *time.Duration
 
 	// IgnoreCargoCult drops "cargo-cult" no-cache headers (e.g. a bare
 	// Expires=0 + max-age=0 combination some origins emit by reflex).
@@ -317,7 +319,7 @@ The module must implement freshness lifetime and current age calculations.
 
 - A response carrying `no-cache`, or (shared cache) `Vary: *`, or (shared cache) `proxy-revalidate`, has freshness lifetime **0** (immediately stale) — these are freshness rules, not storability gates.
 - **Shared cache + `Set-Cookie` + not `public` + not `immutable`** ⇒ freshness lifetime **0**. The entry is storable but immediately stale. This prevents a shared cache from serving a `Set-Cookie`/session response to a different user. It MUST NOT appear as a `StoreSkipReason`.
-- `immutable` applies the `ImmutableMinTimeToLive` floor (default 24h).
+- `immutable` applies the `ImmutableMinTimeToLive` floor (default 24h); an explicitly configured zero floor disables this upstream compatibility behavior.
 - Otherwise lifetime is the first available of: `s-maxage` (shared caches only), `max-age`, `Expires` − `Date`, or heuristic freshness.
 - Heuristic freshness applies only when there is a `Last-Modified` value and the status is in `statusCodeCacheableByDefault`, using `CacheHeuristic × (Date − Last-Modified)`.
 

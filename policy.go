@@ -419,8 +419,8 @@ func (p *Policy) freshnessLifetime() time.Duration {
 	if lifetime < 0 {
 		lifetime = p.heuristicFreshness()
 	}
-	if respCC.has("immutable") && lifetime < p.opts.ImmutableMinTimeToLive {
-		lifetime = p.opts.ImmutableMinTimeToLive
+	if respCC.has("immutable") && lifetime < *p.opts.ImmutableMinTimeToLive {
+		lifetime = *p.opts.ImmutableMinTimeToLive
 	}
 	if lifetime < 0 {
 		return 0
