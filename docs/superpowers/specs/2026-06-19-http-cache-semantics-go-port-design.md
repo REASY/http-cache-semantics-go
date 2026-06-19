@@ -62,7 +62,7 @@ Existing Go libraries are either RFC 7234-era, private-client oriented, transpor
 ### Non-Functional Requirements
 
 1. **Correctness First**: Behavior parity and RFC-oriented tests are more important than minimizing code size.
-2. **Low Allocation Path**: Freshness checks should avoid reading response bodies and avoid unnecessary request cloning.
+2. **Low Allocation Path**: Freshness/reuse checks should avoid reading response bodies, avoid unnecessary request cloning, and reuse derived policy state computed at construction/restore time.
 3. **Concurrency Safe Values**: A constructed `Policy` is immutable; all read methods (`Storable`, `Age`, `TimeToLive`, `Stale`, `SatisfiesWithoutRevalidation`, `ResponseHeaders`, `RevalidationHeaders`, `Evaluate`, `MarshalJSON`) must not mutate the `Policy`, the caller-owned request/response, or any caller-owned header map. `UnmarshalJSON` is the sole mutator and may only populate a zero-value `Policy` (see [Serialization](#serialization)).
 4. **No Network I/O**: The module must not perform network operations.
 5. **No Persistence Side Effects**: The module must not read or write files, databases, or external systems.
@@ -76,14 +76,7 @@ Existing Go libraries are either RFC 7234-era, private-client oriented, transpor
 ```text
 http-cache-semantics-go/
   go.mod
-  go.sum
   Makefile
-  .golangci.yml
-  .github/
-    workflows/
-      ci.yml
-  .editorconfig
-  tools.go
   LICENSE
   NOTICE
   README.md
@@ -93,13 +86,7 @@ http-cache-semantics-go/
   types.go
   headers.go
   cache_control.go
-  freshness.go
-  revalidation.go
   serialization.go
-  status_codes.go
-  internal/
-    token.go
-    httptime.go
   testdata/
     differential/        // input+expected JSON fixtures for the differential harness
   tools/
@@ -109,7 +96,11 @@ http-cache-semantics-go/
   vary_test.go
   satisfy_test.go
   revalidation_test.go
-  serialization_test.go
+  upstream_*_test.go
+  differential_test.go
+  fuzz_test.go
+  bench_test.go
+  example_test.go
 ```
 
 ### Public API
@@ -230,6 +221,8 @@ func FromJSON(data []byte) (*Policy, error)
 
 The API takes `now` explicitly for methods that depend on the query time, and `responseTime` explicitly at construction for the freshness/age baseline. This makes behavior deterministic in tests and avoids hidden global clocks. `SatisfiesWithoutRevalidation` is preserved as a boolean convenience wrapper (`UseStored && !Asynchronous` under `Evaluate`); callers that need the stale-while-revalidate signal use `Evaluate`. `AfterResponse` is the analog of upstream `revalidatedPolicy`.
 
+All `*Policy` receiver methods require a non-nil, constructed policy. Nil policy receivers are caller misuse and may panic, matching the usual Go pattern for constructed objects. Cache integrations must represent a cache miss explicitly rather than calling methods on a nil `*Policy`. Nil request arguments remain ordinary input validation where documented: for example `Evaluate(nil, now)` revalidates, and `AfterResponse(nil, resp, now)` returns an error.
+
 #### Why `NewPolicy` returns an error
 
 `NewPolicy`/`NewPolicyWithTimes` return a non-nil error only for caller misuse or un-snapshot-able input: a nil request or response, or a request whose URL cannot be determined/parsed for method+URL matching. Nil header maps are treated as empty, so *missing* headers never produce an error — malformed header *values* (bad dates, bad delta-seconds) are tolerated exactly as upstream tolerates them (see [Freshness And Age](#freshness-and-age)). The `(*Policy, error)` signature is kept for symmetry with `AfterResponse`.
@@ -275,6 +268,8 @@ These sets are intentionally not configurable in the initial API. If per-deploym
 - Options
 
 It must not store request or response bodies.
+
+At construction and JSON restore time, `Policy` may compute unexported derived state from the snapshotted metadata: parsed response `Cache-Control`, parsed response dates, parsed `Age`, `Vary` metadata, and freshness lifetime. This derived state is not serialized directly; it is rebuilt from the stable JSON schema on restore. The purpose is to keep repeated `Evaluate`, `TimeToLive`, `Stale`, and response-header operations on the cache-hit path low-allocation and easy to reason about.
 
 ### Header Model
 
@@ -403,7 +398,7 @@ type policyJSON struct {
 ```
 
 - Schema version `1` is the initial format. Unknown future schema versions must return an error from `UnmarshalJSON`/`FromJSON` (forward-incompatible by design; this is a Go-port choice, not upstream behavior).
-- The redundant `parsed` summary from the original draft is removed: directives are re-derived from the stored response headers on load, so there is no risk of drift between raw headers and a cached parse.
+- The redundant serialized `parsed` summary from the original draft is removed: directives and other derived fields are rebuilt from the stored response headers on load, so there is no risk of drift between raw headers and cached derived state.
 - `storedRequest` persists at least: method, URL string, the `Authorization`-presence flag, and the snapshot of `Vary`-relevant request header values — enough to reproduce `Storable`, `SatisfiesWithoutRevalidation`, and `RevalidationHeaders` decisions after restore. The `Shared`/`Private` setting is covered via the serialized `Options`.
 - Marshaling must be done via the `*Policy` pointer (a value receiver would marshal an opaque struct to `{}`). Header maps must be emitted in a deterministic order so round-trips are byte-stable.
 - **`UnmarshalJSON` is the only mutating method.** Mirroring upstream's reinitialize guard, it must populate only a zero-value `Policy` and return an error if called on an already-initialized one. NFR-3 (immutability) means read methods never mutate; it does not forbid deserializing into a fresh value.
@@ -472,7 +467,7 @@ Upstream's suite is exactly **8 Mocha files** under `test/`, run via `mocha` wit
 | `requesttest.js` | request directives | `satisfy_test.go` | |
 | `revalidatetest.js` | revalidation headers | `revalidation_test.go` | |
 | `updatetest.js` | 304 merge | `revalidation_test.go` | Maps to `AfterResponse`. |
-| `misctest.js` | misc | `serialization_test.go`, `policy_test.go` | Includes the negative `fromObject({})` "Thaw wrong object" error path and a small clock-skew case. Port the negative-restore test. |
+| `misctest.js` | misc | `policy_test.go` | Includes the negative `fromObject({})` "Thaw wrong object" error path and a small clock-skew case. Port the negative-restore test. |
 
 **Time-travel translation recipe.** Upstream advances a module clock *after* construction (`let now = 1000; … now += 48*1000; assert timeToLive drops`). In Go, the construction-time `now` becomes the `responseTime` passed to `NewPolicyWithTimes`, and each subsequent `now += delta` becomes a larger `now` passed to `TimeToLive`/`Age`/`Stale`/`SatisfiesWithoutRevalidation`. Worked example (`responsetest.js` "Ages", `max-age=100`, `Age: 50`): construct with `responseTime = t0`, then assert `TimeToLive(t0) == 50s`, `TimeToLive(t0+48s) == 2s`, `Stale(t0+53s) == true`.
 
@@ -562,14 +557,12 @@ The module must follow mainstream Go SDLC practices. Everything below is reprodu
 
 ### Tooling Files
 
-The repository adds standard tooling files (also reflected in [Module Structure](#module-structure)):
+The repository uses Makefile-first tooling (also reflected in [Module Structure](#module-structure)):
 
 - `Makefile` — the single entry point for every developer/CI task.
-- `.golangci.yml` — pinned linter configuration.
-- `.github/workflows/ci.yml` — GitHub Actions pipeline that only calls `make` targets.
 - `CHANGELOG.md` — Keep a Changelog format.
-- `tools.go` (or pinned tool versions in the Makefile) — pins the versions of `golangci-lint`, `govulncheck`, `gofumpt`, and the API-compat tool so local and CI runs match.
-- `.editorconfig` — basic editor consistency.
+- Pinned tool versions in the Makefile — pins `golangci-lint` and `govulncheck` so local and CI runs match. A real API-compat tool is added once a release baseline exists.
+- Future CI/config files such as `.github/workflows/ci.yml`, `.golangci.yml`, `.editorconfig`, and Dependabot config may be added later; when added, they should call Makefile targets rather than duplicating command logic.
 
 ### Makefile Targets
 
@@ -578,7 +571,7 @@ All developer and CI workflows are exposed as Makefile targets. `make help` list
 | Target | Purpose |
 |---|---|
 | `make help` | List available targets (default goal). |
-| `make fmt` | Format with `gofumpt`/`gofmt -s` and `goimports`. |
+| `make fmt` | Format Go files with `gofmt -s`. |
 | `make fmt-check` | Fail if any file is not formatted (CI gate). |
 | `make lint` | Run `golangci-lint` with the pinned config. |
 | `make vet` | Run `go vet ./...`. |
@@ -586,47 +579,47 @@ All developer and CI workflows are exposed as Makefile targets. `make help` list
 | `make test` | `go test -race ./...`. |
 | `make cover` | Coverage report; fail below the configured threshold. |
 | `make fuzz` | Run fuzz targets for a bounded duration. |
-| `make bench` | Run benchmarks with `-benchmem` (guards the low-allocation NFR). |
+| `make bench` | Run benchmarks with `-benchmem`; supports `BENCH`, `BENCH_COUNT`, `BENCH_TIME`, `BENCH_PKG`, `CPU_PROFILE`, and `MEM_PROFILE`. Profile options also print `go tool pprof -top` summaries. |
 | `make tidy` | `go mod tidy` then `go mod verify`; fail if `go.mod`/`go.sum` change. |
 | `make vuln` | `govulncheck ./...`. |
-| `make apidiff` | Detect breaking public-API changes vs the last release tag. |
+| `make apidiff` | Placeholder until there is a release baseline; before release it must become a real public API compatibility check. |
 | `make diff` | Run the differential harness (`tools/jsref/` ↔ Go) against committed fixtures. |
 | `make ci` | Aggregate: `fmt-check lint vet build test cover vuln diff`. |
 
 ### Linting And Formatting
 
 - Formatting is enforced, not just available: `make fmt-check` fails CI on any unformatted file.
-- `golangci-lint` runs with a pinned version and a committed `.golangci.yml`. Enabled linters must include at least: `govet`, `staticcheck`, `errcheck`, `revive`, `gocritic`, `ineffassign`, `unconvert`, `misspell`, `bodyclose`, and — because this is security-sensitive shared-cache code — **`gosec`**.
+- `golangci-lint` runs with a pinned version from the Makefile. If a `.golangci.yml` is added later, the enabled linter set should stay focused on correctness and maintainability for HTTP cache semantics; security-sensitive additions such as `gosec` can be added when they are configured without noisy false positives.
 
 ### Testing And Coverage
 
 - `go test -race` is the default test invocation (NFR-3 concurrency-safety must be race-clean).
-- A coverage threshold is enforced in CI (target ≥ 90% on the semantic core: `policy.go`, `freshness.go`, `revalidation.go`, `cache_control.go`). The threshold is checked by `make cover`.
+- A coverage threshold is enforced in CI (target ≥ 90% on the semantic core). The threshold is checked by `make cover`.
 - Tests are table-driven where practical (Go idiom), and the public API ships **runnable `Example` tests** (`func ExampleXxx`) so the documented examples render on `pkg.go.dev` and are verified by `go test`.
 - Native fuzz targets (see [Fuzz Tests](#fuzz-tests)) run for a bounded duration in CI; the corpus lives under `testdata/fuzz/`.
-- Benchmarks cover the freshness hot path and assert allocation behavior consistent with NFR-2.
+- Benchmarks cover freshness/reuse hot paths (`TimeToLive`, `Evaluate`) and policy construction paths (`NewPolicyWithTimes`) so cache-hit and store/miss costs are both visible. Allocation behavior must stay consistent with NFR-2.
 
 ### Static Analysis And Supply-Chain Security
 
-- `go vet`, `gosec`, and `govulncheck` run in CI on every merge request.
+- `make ci` runs `go vet`, `golangci-lint`, and `govulncheck`; when hosted CI is added, it should call `make ci` on every merge request.
 - `go.sum` is committed; `make tidy` (`go mod tidy` + `go mod verify`) must produce no diff in CI.
-- Tool versions are pinned (`tools.go` or Makefile) so scans are reproducible.
+- Tool versions are pinned in the Makefile so scans are reproducible.
 
 ### Semantic Versioning And Releases
 
 - The module follows **Semantic Versioning 2.0.0**. Releases are git tags `vMAJOR.MINOR.PATCH`.
 - Go module major-version rules apply: `v2` and above require the `/vN` path suffix on the module path and import paths.
 - During the initial port the module stays in the `v0.y.z` pre-release range so the API can settle. **`v1.0.0` marks the start of the API-stability promise** backing NFR-6; after `v1.0.0`, any breaking public-API change requires a major-version bump.
-- `make apidiff` (using `gorelease`/`apidiff`) runs before tagging to detect unintended breaking changes; a breaking diff blocks a non-major release.
+- Before `v1.0.0`, `make apidiff` is a placeholder because there is no release baseline. Starting with the first stable release, it must run a real compatibility check (for example `gorelease`/`apidiff`) before tagging to detect unintended breaking changes; a breaking diff blocks a non-major release.
 - Each release updates `CHANGELOG.md` and records which upstream `http-cache-semantics` version parity was validated against (currently 4.2.0). Tags are annotated (signed where the workflow supports it).
 
 ### CI Pipeline
 
-- `.github/workflows/ci.yml` (GitHub Actions) runs `make ci` on every pull request and on pushes to the default branch, across the supported Go-version matrix (`actions/setup-go` with the module cache enabled). The workflow only calls Makefile targets so it is identical to local runs.
-- The default branch is protected: merges are blocked on any required-check failure (format, lint, vet, build, race tests, coverage threshold, vuln scan, differential diff).
-- A separate scheduled workflow (non-blocking on PRs) may run the full fuzz suite for longer, and `govulncheck` on a cron so newly disclosed advisories surface even without code changes.
-- A tag-triggered release workflow (on `v*` tags) runs `make ci` + `make apidiff`, publishes the GitHub Release with `CHANGELOG.md` notes, and (best-effort) warms `proxy.golang.org`/`pkg.go.dev` for the new version.
-- As a public OSS repo, the project should enable Dependabot for GitHub Actions and Go modules, and may publish coverage to a public badge service. A CodeQL workflow is optional and complementary to `gosec`.
+- Local CI is `make ci`. A future `.github/workflows/ci.yml` should run `make ci` on every pull request and on pushes to the default branch, across the supported Go-version matrix (`actions/setup-go` with the module cache enabled). The workflow should only call Makefile targets so it is identical to local runs.
+- Once hosted CI exists, the default branch should be protected: merges are blocked on required-check failures (format, lint, vet, build, race tests, coverage threshold, vuln scan, differential diff).
+- A separate scheduled workflow may run the full fuzz suite for longer, and `govulncheck` on a cron so newly disclosed advisories surface even without code changes.
+- A tag-triggered release workflow can run `make ci` + real `make apidiff`, publish the GitHub Release with `CHANGELOG.md` notes, and best-effort warm `proxy.golang.org`/`pkg.go.dev` for the new version.
+- As a public OSS repo, the project should eventually enable Dependabot for GitHub Actions and Go modules, and may publish coverage to a public badge service. A CodeQL workflow is optional and complementary to `gosec`.
 
 ### Local Developer Workflow
 
@@ -727,3 +720,4 @@ These are resolved for the initial version but recorded for future revisiting:
 | 2026-06-19 | Claude (review) | Applied grounded/adversarial review: removed `TrustServerDate`; replaced `CacheableStatusCodes` map with two fixed status-code sets; fixed `RevalidationResult` (`Modified`/`Matches`, stale-if-error); trimmed `StoreSkipReason`; added `NewPolicyWithTimes`/`Evaluate`/`DefaultOptions`/`FromJSON`; inverted `Shared`→`Private`; specified Set-Cookie/proxy-revalidate/Vary/age (full §4.2.3) semantics; named the 8 upstream test files and the Node differential shim; added measurable acceptance gates; dropped `Surrogate-Control` and `only-if-cached`. |
 | 2026-06-19 | Claude | Added Engineering Practices (SDLC) section: Makefile-driven workflow, pinned linting/formatting (incl. `gosec`), `-race` tests + coverage threshold, supply-chain scanning (`govulncheck`, `go mod verify`), Semantic Versioning 2.0.0 + Go major-suffix policy + `apidiff` gate, CI on `make ci`. Added tooling files to the module tree and SemVer/Go-modules/Effective-Go/Keep-a-Changelog references. |
 | 2026-06-19 | Claude | Corrected hosting: public GitHub repo `github.com/REASY/http-cache-semantics-go` (was private GitLab). Updated module path, swapped GitLab CI → GitHub Actions (`.github/workflows/ci.yml`), reversed `GOPRIVATE` guidance to public proxy/checksum-DB usage, and added public-OSS CI conventions (Dependabot, release workflow, scheduled fuzz/vuln). |
+| 2026-06-19 | Codex | Synced the design to the implemented Go port: non-nil `*Policy` receiver contract, derived policy state, current Makefile benchmark/profile options, policy-construction benchmarks, placeholder `apidiff`, and the current repository layout/tooling state. |
