@@ -4,6 +4,23 @@ GOLANGCI_LINT_VERSION := v2.12.2
 GOVULNCHECK_VERSION := v1.4.0
 GOFUMPT_VERSION := v0.7.0
 COVER_THRESHOLD := 90
+BENCH ?= .
+BENCH_COUNT ?= 1
+BENCH_TIME ?=
+BENCH_PKG ?= ./...
+CPU_PROFILE ?=
+MEM_PROFILE ?=
+
+BENCH_FLAGS := -run '^$$' -bench=$(BENCH) -benchmem -count=$(BENCH_COUNT)
+ifneq ($(BENCH_TIME),)
+BENCH_FLAGS += -benchtime=$(BENCH_TIME)
+endif
+ifneq ($(CPU_PROFILE),)
+BENCH_FLAGS += -cpuprofile=$(CPU_PROFILE)
+endif
+ifneq ($(MEM_PROFILE),)
+BENCH_FLAGS += -memprofile=$(MEM_PROFILE)
+endif
 
 .PHONY: help fmt fmt-check lint vet build test cover fuzz bench tidy vuln apidiff diff ci
 
@@ -38,8 +55,14 @@ fuzz: ## Run fuzz targets for a bounded duration.
 	go test -run '^$$' -fuzz=FuzzPolicyUnmarshalJSON -fuzztime=10s ./...
 	go test -run '^$$' -fuzz=FuzzHTTPDateParsingThroughPolicy -fuzztime=10s ./...
 
-bench: ## Run benchmarks.
-	go test -bench=. -benchmem ./...
+bench: ## Run benchmarks. Optional: BENCH=Name BENCH_COUNT=5 CPU_PROFILE=cpu.out MEM_PROFILE=mem.out.
+	go test $(BENCH_FLAGS) $(BENCH_PKG)
+ifneq ($(CPU_PROFILE),)
+	go tool pprof -top $(CPU_PROFILE)
+endif
+ifneq ($(MEM_PROFILE),)
+	go tool pprof -top -alloc_space $(MEM_PROFILE)
+endif
 
 tidy: ## Tidy and verify modules.
 	go mod tidy
