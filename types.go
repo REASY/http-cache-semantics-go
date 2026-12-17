@@ -51,6 +51,7 @@ var understoodStatuses = map[int]bool{
 	405: true,
 	410: true,
 	414: true,
+	451: true,
 	501: true,
 }
 
@@ -66,5 +67,6 @@ var statusCodeCacheableByDefault = map[int]bool{
 	405: true,
 	410: true,
 	414: true,
+	451: true,
 	501: true,
 }

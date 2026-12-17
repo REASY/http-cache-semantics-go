@@ -8,22 +8,24 @@ type Options struct {
 	Private bool
 
 	// CacheHeuristic is the fraction of (Date - Last-Modified) used for
-	// heuristic freshness. A zero value uses the upstream default, 0.1.
+	// heuristic freshness. A zero value uses the RFC 9111 section 4.2.2 typical
+	// default, 0.1.
 	CacheHeuristic float64
 
-	// ImmutableMinTimeToLive is the minimum freshness lifetime for immutable
-	// responses. Nil uses the upstream default, 24 hours. A non-nil zero value
-	// disables the immutable floor, matching upstream's explicit
-	// immutableMinTimeToLive: 0 option.
+	// ImmutableMinTimeToLive is an optional minimum freshness lifetime floor for
+	// responses carrying Cache-Control: immutable. Per RFC 8246 section 2,
+	// immutable does not extend max-age, so nil and zero both disable the floor.
+	// Callers wanting http-cache-semantics' 24h floor can set it explicitly.
 	ImmutableMinTimeToLive *time.Duration
 
-	// IgnoreCargoCult drops cargo-cult no-cache request headers.
+	// IgnoreCargoCult drops legacy Microsoft pre-check/post-check cargo-cult
+	// response headers.
 	IgnoreCargoCult bool
 }
 
-// DefaultOptions returns upstream-equivalent defaults for a shared cache.
+// DefaultOptions returns RFC 9111 / RFC 8246 compliant defaults for a shared cache.
 func DefaultOptions() Options {
-	immutableMinTimeToLive := 24 * time.Hour
+	immutableMinTimeToLive := time.Duration(0)
 	return Options{
 		CacheHeuristic:         0.1,
 		ImmutableMinTimeToLive: &immutableMinTimeToLive,

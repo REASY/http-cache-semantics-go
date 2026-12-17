@@ -28,6 +28,7 @@ type derivedPolicyState struct {
 	responsePragmaNoCacheValue  bool
 	responseDate                time.Time
 	responseDateOK              bool
+	responseExpiresPresent      bool
 	responseExpires             time.Time
 	responseExpiresOK           bool
 	responseLastModified        time.Time
@@ -118,7 +119,7 @@ func (p *Policy) Age(now time.Time) time.Duration {
 	if responseDelay < 0 {
 		responseDelay = 0
 	}
-	correctedAgeValue := p.derived.responseAge + responseDelay
+	correctedAgeValue := saturatingAddDuration(p.derived.responseAge, responseDelay)
 	correctedInitialAge := apparentAge
 	if correctedAgeValue > correctedInitialAge {
 		correctedInitialAge = correctedAgeValue
@@ -128,19 +129,40 @@ func (p *Policy) Age(now time.Time) time.Duration {
 	if residentTime < 0 {
 		residentTime = 0
 	}
-	return correctedInitialAge + residentTime
+	return saturatingAddDuration(correctedInitialAge, residentTime)
 }
 
-// TimeToLive returns the remaining freshness lifetime at now.
+// FreshnessRemaining returns the remaining pure freshness lifetime at now
+// (excluding stale-while-revalidate and stale-if-error grace windows) per
+// RFC 9111 section 4.2.
+func (p *Policy) FreshnessRemaining(now time.Time) time.Duration {
+	remaining := p.freshnessLifetime() - p.Age(now)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+// TimeToLive returns the remaining usable lifetime at now, including any
+// permitted stale-while-revalidate or stale-if-error grace windows.
+// Directives that forbid stale reuse (no-cache, must-revalidate, and in shared
+// caches proxy-revalidate and s-maxage) suppress those stale windows per
+// RFC 9111 sections 4.2.4 and 5.2.2.
 func (p *Policy) TimeToLive(now time.Time) time.Duration {
 	ageRemaining := p.freshnessLifetime() - p.Age(now)
 	ttl := ageRemaining
-	respCC := p.responseCacheControl()
-	if seconds, ok := respCC.delta("stale-if-error"); ok && ageRemaining+time.Duration(seconds)*time.Second > ttl {
-		ttl = ageRemaining + time.Duration(seconds)*time.Second
-	}
-	if seconds, ok := respCC.delta("stale-while-revalidate"); ok && ageRemaining+time.Duration(seconds)*time.Second > ttl {
-		ttl = ageRemaining + time.Duration(seconds)*time.Second
+	if !p.forbidsStaleReuse() {
+		respCC := p.responseCacheControl()
+		if seconds, ok := respCC.delta("stale-if-error"); ok {
+			if extended := saturatingAddDuration(ageRemaining, deltaDuration(seconds)); extended > ttl {
+				ttl = extended
+			}
+		}
+		if seconds, ok := respCC.delta("stale-while-revalidate"); ok {
+			if extended := saturatingAddDuration(ageRemaining, deltaDuration(seconds)); extended > ttl {
+				ttl = extended
+			}
+		}
 	}
 	if ttl < 0 {
 		return 0
@@ -164,6 +186,10 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 	if req == nil || req.URL == nil {
 		return EvaluateResult{Revalidate: true}
 	}
+	// RFC 9111 section 4: unsafe methods MUST write through to the origin server.
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return EvaluateResult{Revalidate: true}
+	}
 	if !p.Storable() || req.Method != p.req.Method || req.URL.String() != p.req.URL {
 		return EvaluateResult{Revalidate: true}
 	}
@@ -174,37 +200,45 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 		return EvaluateResult{Revalidate: true}
 	}
 
-	reqCC := parseCacheControl(req.Header.Values("Cache-Control"))
-	if reqCC.has("no-cache") || reqCC.has("no-store") || hasHeaderToken(headerValues(req.Header, "Pragma"), "no-cache") {
+	reqCCPresent := headerPresent(req.Header, "Cache-Control")
+	reqCC := parseCacheControl(headerValues(req.Header, "Cache-Control"))
+	// RFC 9111 section 5.4: Pragma is ignored when Cache-Control is present.
+	if reqCC.has("no-cache") || reqCC.has("no-store") || (!reqCCPresent && hasHeaderToken(headerValues(req.Header, "Pragma"), "no-cache")) {
 		return EvaluateResult{Revalidate: true}
 	}
 	age := p.Age(now)
-	if maxAge, ok := reqCC.delta("max-age"); ok && age >= time.Duration(maxAge)*time.Second {
+	if maxAge, ok := reqCC.delta("max-age"); ok && age >= deltaDuration(maxAge) {
 		return EvaluateResult{Revalidate: true}
 	}
-	if minFresh, ok := reqCC.delta("min-fresh"); ok && p.TimeToLive(now) < time.Duration(minFresh)*time.Second {
+	// RFC 9111 section 5.2.1.3: min-fresh applies to pure freshness, not stale extensions.
+	if minFresh, ok := reqCC.delta("min-fresh"); ok && p.FreshnessRemaining(now) < deltaDuration(minFresh) {
 		return EvaluateResult{Revalidate: true}
 	}
 
 	respCC := p.responseCacheControl()
-	if respCC.has("no-cache") || respCC.has("must-revalidate") {
+	if respCC.has("no-cache") || p.responsePragmaNoCache() {
 		return EvaluateResult{Revalidate: true}
 	}
+	// Fresh responses satisfy directly — including responses with must-revalidate,
+	// proxy-revalidate, or s-maxage (RFC 9111 sections 5.2.2.2, 5.2.2.8, 5.2.2.10).
 	if !p.Stale(now) {
 		return EvaluateResult{UseStored: true}
 	}
+	// RFC 9111 section 4.2.4: disallow serving stale when prohibited by response directives.
+	if p.forbidsStaleReuse() {
+		return EvaluateResult{Revalidate: true}
+	}
 	if reqCC.has("max-stale") {
 		staleBy := age - p.freshnessLifetime()
-		maxStaleValue := reqCC.value("max-stale")
-		if maxStaleValue == "" {
+		if !reqCC.hasArgument("max-stale") {
 			return EvaluateResult{UseStored: true}
 		}
-		if seconds, ok := reqCC.delta("max-stale"); ok && staleBy < time.Duration(seconds)*time.Second {
+		if seconds, ok := parseDeltaSeconds(reqCC.value("max-stale")); ok && staleBy < deltaDuration(seconds) {
 			return EvaluateResult{UseStored: true}
 		}
 	}
-	if swr, ok := respCC.delta("stale-while-revalidate"); ok {
-		if age < p.freshnessLifetime()+time.Duration(swr)*time.Second {
+	if swr, ok := respCC.delta("stale-while-revalidate"); ok && swr > 0 {
+		if age < saturatingAddDuration(p.freshnessLifetime(), deltaDuration(swr)) {
 			return EvaluateResult{UseStored: true, Asynchronous: true}
 		}
 	}
@@ -212,22 +246,31 @@ func (p *Policy) Evaluate(req *http.Request, now time.Time) EvaluateResult {
 }
 
 // ResponseHeaders returns cached response headers with hop-by-hop fields
-// removed and Age recalculated.
+// removed, origin Date preserved (synthesized only if absent), and Age updated
+// per RFC 9111 sections 3.1, 4, and 5.1.
 func (p *Policy) ResponseHeaders(now time.Time) http.Header {
 	headers := cloneHeader(p.resp.Header)
 	for name := range hopByHopHeaders(headers) {
 		headers.Del(name)
 	}
 	filterWarnings(headers)
-	if p.shouldAddHeuristicWarning(now) {
-		if existing := headers.Get("Warning"); existing != "" {
-			headers.Set("Warning", existing+`, 113 - "rfc7234 5.5.4"`)
-		} else {
-			headers.Set("Warning", `113 - "rfc7234 5.5.4"`)
-		}
+
+	ageSeconds := int64(p.Age(now) / time.Second)
+	if ageSeconds < 0 {
+		ageSeconds = 0
 	}
-	headers.Set("Age", strconv.FormatInt(int64(p.Age(now)/time.Second), 10))
-	headers.Set("Date", now.UTC().Format(http.TimeFormat))
+	if ageSeconds > maxDeltaSeconds {
+		ageSeconds = maxDeltaSeconds
+	}
+	headers.Set("Age", strconv.FormatInt(ageSeconds, 10))
+
+	if !headerPresent(headers, "Date") {
+		originDate := p.responseTime
+		if originDate.IsZero() {
+			originDate = now
+		}
+		headers.Set("Date", originDate.UTC().Format(http.TimeFormat))
+	}
 	return headers
 }
 
@@ -343,7 +386,9 @@ func (p *Policy) computeStoreDecision() StoreDecision {
 	if reqCC.has("no-store") {
 		return StoreDecision{Reason: StoreSkipRequestNoStore}
 	}
-	if respCC.has("no-store") {
+	// RFC 9111 section 5.2.2.3: when must-understand is present and the cache
+	// understands the response status code, ignore response no-store.
+	if respCC.has("no-store") && !respCC.has("must-understand") {
 		return StoreDecision{Reason: StoreSkipResponseNoStore}
 	}
 	if !p.opts.Private && respCC.has("private") {
@@ -361,10 +406,13 @@ func (p *Policy) computeStoreDecision() StoreDecision {
 }
 
 func (p *Policy) hasExplicitFreshness(respCC cacheControl) bool {
-	if respCC.has("s-maxage") || respCC.has("max-age") || respCC.has("public") || respCC.has("immutable") {
+	if (!p.opts.Private && respCC.has("s-maxage")) || respCC.has("max-age") || respCC.has("public") || respCC.has("immutable") {
 		return true
 	}
-	if p.derived.responseExpiresOK || headerGet(p.resp.Header, "Expires") != "" {
+	if p.opts.Private && respCC.has("private") {
+		return true
+	}
+	if p.derived.responseExpiresPresent {
 		return true
 	}
 	return statusCodeCacheableByDefault[p.resp.StatusCode]
@@ -374,11 +422,22 @@ func (p *Policy) hasExplicitExpiration(respCC cacheControl) bool {
 	if !p.opts.Private && respCC.has("s-maxage") {
 		return true
 	}
-	return respCC.has("max-age") || p.derived.responseExpiresOK || headerGet(p.resp.Header, "Expires") != ""
+	return respCC.has("max-age") || p.derived.responseExpiresPresent
 }
 
 func (p *Policy) freshnessLifetime() time.Duration {
 	return p.derived.freshness
+}
+
+func (p *Policy) forbidsStaleReuse() bool {
+	respCC := p.responseCacheControl()
+	if respCC.has("no-cache") || respCC.has("must-revalidate") || p.responsePragmaNoCache() {
+		return true
+	}
+	if !p.opts.Private && (respCC.has("proxy-revalidate") || respCC.has("s-maxage")) {
+		return true
+	}
+	return false
 }
 
 func (p *Policy) computeFreshnessLifetime() time.Duration {
@@ -389,9 +448,6 @@ func (p *Policy) computeFreshnessLifetime() time.Duration {
 	if !p.opts.Private && p.hasVaryStar() {
 		return 0
 	}
-	if !p.opts.Private && respCC.has("proxy-revalidate") {
-		return 0
-	}
 	if !p.opts.Private && headerGet(p.resp.Header, "Set-Cookie") != "" && !respCC.has("public") && !respCC.has("immutable") {
 		return 0
 	}
@@ -399,15 +455,15 @@ func (p *Policy) computeFreshnessLifetime() time.Duration {
 	lifetime := time.Duration(-1)
 	if !p.opts.Private {
 		if seconds, ok := respCC.delta("s-maxage"); ok {
-			lifetime = time.Duration(seconds) * time.Second
+			lifetime = deltaDuration(seconds)
 		}
 	}
 	if lifetime < 0 {
 		if seconds, ok := respCC.delta("max-age"); ok {
-			lifetime = time.Duration(seconds) * time.Second
+			lifetime = deltaDuration(seconds)
 		}
 	}
-	if lifetime < 0 {
+	if lifetime < 0 && p.derived.responseExpiresPresent {
 		if p.derived.responseExpiresOK {
 			date := p.responseTime
 			if p.derived.responseDateOK {
@@ -417,12 +473,17 @@ func (p *Policy) computeFreshnessLifetime() time.Duration {
 			if lifetime < 0 {
 				lifetime = 0
 			}
+		} else {
+			// RFC 9111 section 5.3: invalid Expires (including "0", "-1", or
+			// multiple conflicting lines) MUST be treated as already expired
+			// and MUST NOT fall back to heuristic freshness.
+			lifetime = 0
 		}
 	}
 	if lifetime < 0 {
 		lifetime = p.heuristicFreshness()
 	}
-	if respCC.has("immutable") && lifetime < *p.opts.ImmutableMinTimeToLive {
+	if respCC.has("immutable") && p.opts.ImmutableMinTimeToLive != nil && *p.opts.ImmutableMinTimeToLive > 0 && lifetime < *p.opts.ImmutableMinTimeToLive {
 		lifetime = *p.opts.ImmutableMinTimeToLive
 	}
 	if lifetime < 0 {
@@ -432,7 +493,7 @@ func (p *Policy) computeFreshnessLifetime() time.Duration {
 }
 
 func (p *Policy) heuristicFreshness() time.Duration {
-	if !statusCodeCacheableByDefault[p.resp.StatusCode] {
+	if !statusCodeCacheableByDefault[p.resp.StatusCode] && !p.responseCacheControl().has("public") {
 		return 0
 	}
 	if !p.derived.responseLastModifiedOK {
@@ -469,12 +530,20 @@ func (p *Policy) rebuildDerived() {
 		!p.derived.responseCC.has("no-cache")
 
 	p.derived.responseDate, p.derived.responseDateOK = p.headerTime("Date")
-	p.derived.responseExpires, p.derived.responseExpiresOK = p.headerTime("Expires")
-	p.derived.responseLastModified, p.derived.responseLastModifiedOK = p.headerTime("Last-Modified")
 
-	ageCC := cacheControl{directives: map[string]string{"age": headerGet(p.resp.Header, "Age")}}
-	ageSeconds, _ := ageCC.delta("age")
-	p.derived.responseAge = time.Duration(ageSeconds) * time.Second
+	expiresValues := headerValues(p.resp.Header, "Expires")
+	p.derived.responseExpiresPresent = len(expiresValues) > 0
+	p.derived.responseExpires = time.Time{}
+	p.derived.responseExpiresOK = false
+	if len(expiresValues) == 1 {
+		if parsed, err := http.ParseTime(strings.TrimSpace(expiresValues[0])); err == nil {
+			p.derived.responseExpires = parsed
+			p.derived.responseExpiresOK = true
+		}
+	}
+
+	p.derived.responseLastModified, p.derived.responseLastModifiedOK = p.headerTime("Last-Modified")
+	p.derived.responseAge = parseAgeHeader(headerValues(p.resp.Header, "Age"))
 
 	p.derived.varyStar = false
 	p.derived.varyNames = p.derived.varyNames[:0]
@@ -515,6 +584,7 @@ func (p *Policy) applyIgnoreCargoCult() bool {
 	}
 	for _, name := range []string{"pre-check", "post-check", "no-cache", "no-store", "must-revalidate"} {
 		delete(cc.directives, name)
+		delete(cc.hasValue, name)
 	}
 	if len(cc.directives) == 0 {
 		p.resp.Header.Del("Cache-Control")
@@ -548,7 +618,7 @@ func sameHeaderFieldValue(a, b http.Header, name string) bool {
 	if aPresent != bPresent {
 		return false
 	}
-	return joinedHeaderValue(a, name) == joinedHeaderValue(b, name)
+	return normalizedJoinedHeaderValue(a, name) == normalizedJoinedHeaderValue(b, name)
 }
 
 func (p *Policy) revalidationRequestMatches(req *http.Request) bool {
@@ -562,43 +632,55 @@ func (p *Policy) revalidationRequestMatches(req *http.Request) bool {
 	if p.req.URL != "" && req.URL.String() != p.req.URL {
 		return false
 	}
-	if joinedHeaderValue(p.req.Header, "Host") != "" && joinedHeaderValue(p.req.Header, "Host") != joinedHeaderValue(req.Header, "Host") {
+	if joinedHeaderValue(p.req.Header, "Host") != "" && normalizedJoinedHeaderValue(p.req.Header, "Host") != normalizedJoinedHeaderValue(req.Header, "Host") {
 		return false
 	}
 	return p.varyMatches(req)
 }
 
+// revalidationForbidsWeakValidators reports whether strong validation is
+// required per RFC 9110 section 13.1 (Range, If-Match, If-Unmodified-Since, or
+// methods other than GET/HEAD).
 func (p *Policy) revalidationForbidsWeakValidators(headers http.Header) bool {
-	return headerGet(headers, "Accept-Ranges") != "" ||
+	return headerGet(headers, "Range") != "" ||
 		headerGet(headers, "If-Match") != "" ||
 		headerGet(headers, "If-Unmodified-Since") != "" ||
-		(p.req.Method != "" && p.req.Method != http.MethodGet)
+		(p.req.Method != "" && p.req.Method != http.MethodGet && p.req.Method != http.MethodHead)
 }
 
+// staleIfErrorApplies reports whether RFC 5861 section 4 permits serving a
+// stale response for status (500, 502, 503, 504).
 func (p *Policy) staleIfErrorApplies(status int, now time.Time) bool {
-	if status < 500 || status > 599 {
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return p.staleIfErrorAllows(now)
+	default:
 		return false
 	}
-	return p.staleIfErrorAllows(now)
 }
 
 func (p *Policy) staleIfErrorAllows(now time.Time) bool {
-	seconds, ok := p.responseCacheControl().delta("stale-if-error")
-	if !ok {
+	if p.forbidsStaleReuse() {
 		return false
 	}
-	return p.Age(now) < p.freshnessLifetime()+time.Duration(seconds)*time.Second
+	seconds, ok := p.responseCacheControl().delta("stale-if-error")
+	if !ok || seconds <= 0 {
+		return false
+	}
+	return p.Age(now) < saturatingAddDuration(p.freshnessLifetime(), deltaDuration(seconds))
 }
 
+// revalidationMatches implements RFC 9111 section 4.3.4 validator matching.
 func (p *Policy) revalidationMatches(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusNotModified {
 		return false
 	}
 
-	storedETag := headerGet(p.resp.Header, "ETag")
-	newETag := headerGet(resp.Header, "ETag")
+	storedETag := strings.TrimSpace(headerGet(p.resp.Header, "ETag"))
+	newETag := strings.TrimSpace(headerGet(resp.Header, "ETag"))
 	if newETag != "" && !isWeakETag(newETag) {
-		return stripWeakETag(storedETag) == stripWeakETag(newETag)
+		// Strong validator in 304 requires strong comparison (both must be strong and equal).
+		return storedETag != "" && !isWeakETag(storedETag) && storedETag == newETag
 	}
 	if storedETag != "" && newETag != "" {
 		return stripWeakETag(storedETag) == stripWeakETag(newETag)
@@ -612,14 +694,20 @@ func (p *Policy) revalidationMatches(resp *http.Response) bool {
 	return true
 }
 
+// mergedHeaders updates stored response headers from a 304 validation response
+// per RFC 9111 sections 3.1, 3.2, and 4.3.4.
 func (p *Policy) mergedHeaders(newHeaders http.Header) http.Header {
 	merged := cloneHeader(p.resp.Header)
+	// Reset stale Age from the original stored response unless the 304 carries a new Age.
+	merged.Del("Age")
+	hopByHop := hopByHopHeaders(newHeaders)
 	for key, values := range newHeaders {
-		if isExcluded304Header(key) {
+		canonicalKey := http.CanonicalHeaderKey(key)
+		if isExcluded304Header(canonicalKey) || hopByHop[canonicalKey] {
 			continue
 		}
 		copied := append([]string(nil), values...)
-		merged[http.CanonicalHeaderKey(key)] = copied
+		merged[canonicalKey] = copied
 	}
 	return merged
 }
@@ -681,11 +769,4 @@ func filterWarnings(headers http.Header) {
 func isOneHundredLevelWarning(warning string) bool {
 	warning = strings.TrimSpace(warning)
 	return len(warning) >= 3 && warning[0] == '1' && warning[1] >= '0' && warning[1] <= '9' && warning[2] >= '0' && warning[2] <= '9'
-}
-
-func (p *Policy) shouldAddHeuristicWarning(now time.Time) bool {
-	if p.hasExplicitExpiration(p.responseCacheControl()) {
-		return false
-	}
-	return p.Age(now) > 24*time.Hour && p.freshnessLifetime() > 24*time.Hour
 }

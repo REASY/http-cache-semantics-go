@@ -2,7 +2,6 @@ package cachepolicy
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -15,8 +14,9 @@ func TestUpstreamRevalidationWarningCases(t *testing.T) {
 		"Last-Modified": {testBaseTime.Add(-30 * 24 * time.Hour).Format(http.TimeFormat)},
 	})
 	p := newTestPolicy(t, req, resp, DefaultOptions())
-	if got := p.ResponseHeaders(testBaseTime).Get("Warning"); !strings.Contains(got, "113") {
-		t.Fatalf("heuristic old response Warning = %q, want 113", got)
+	// RFC 9111 section 5.5 obsoleted the Warning header (no 113 heuristic warning generated).
+	if got := p.ResponseHeaders(testBaseTime).Get("Warning"); got != "" {
+		t.Fatalf("heuristic old response Warning = %q, want empty per RFC 9111 section 5.5", got)
 	}
 
 	warningPolicy := newTestPolicy(t, req, newResponse(200, http.Header{

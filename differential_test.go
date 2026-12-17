@@ -64,8 +64,9 @@ func TestDifferentialFixtures(t *testing.T) {
 			}
 
 			actual := evaluateDifferentialFixture(t, fixture)
-			if !reflect.DeepEqual(actual, fixture.Expected) {
-				t.Fatalf("Go output differs from expected\nactual:   %#v\nexpected: %#v", actual, fixture.Expected)
+			expected := applyRFC9111Deviations(fixture, fixture.Expected)
+			if !reflect.DeepEqual(actual, expected) {
+				t.Fatalf("Go output differs from expected\nactual:   %#v\nexpected: %#v", actual, expected)
 			}
 		})
 	}
@@ -172,4 +173,30 @@ func lowerSingleHeader(headers http.Header) map[string]string {
 		result[strings.ToLower(key)] = strings.Join(values, ", ")
 	}
 	return result
+}
+
+// applyRFC9111Deviations adjusts the JS http-cache-semantics v4.2.0 reference
+// expectation for documented RFC 9111 compliance improvements:
+//   - RFC 9111 §4 / RFC 9110 §6.6.1: preserve origin Date instead of overwriting with now.
+//   - RFC 9111 §4: unsafe methods (e.g. POST) must write through instead of satisfying from cache.
+func applyRFC9111Deviations(fixture differentialFixture, jsExpected differentialExpectation) differentialExpectation {
+	adjusted := jsExpected
+	if adjusted.ResponseHeaders != nil {
+		headers := make(map[string]string, len(adjusted.ResponseHeaders))
+		for k, v := range adjusted.ResponseHeaders {
+			headers[k] = v
+		}
+		if originDate, ok := fixture.Response.Headers["date"]; ok && originDate != "" {
+			headers["date"] = originDate
+		}
+		adjusted.ResponseHeaders = headers
+	}
+	method := fixture.NewRequest.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		adjusted.SatisfiesWithoutRevalidation = false
+	}
+	return adjusted
 }

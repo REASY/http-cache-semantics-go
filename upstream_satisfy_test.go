@@ -80,11 +80,11 @@ func TestUpstreamSatisfyCases(t *testing.T) {
 			wantSatisfied: false,
 		},
 		{
-			name:          "not when proxy revalidating",
+			name:          "fresh proxy-revalidate satisfies in shared cache per RFC 9111 5.2.2.8",
 			storedURL:     "https://example.com/",
 			response:      http.Header{"Cache-Control": {"max-age=2, proxy-revalidate"}},
 			newURL:        "https://example.com/",
-			wantSatisfied: false,
+			wantSatisfied: true,
 		},
 		{
 			name:      "when not a proxy revalidating",

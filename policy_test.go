@@ -237,18 +237,18 @@ func TestFreshnessLifetimePrecedenceAndPrivateProxyRevalidate(t *testing.T) {
 	immutable := newTestPolicy(t, req, newResponse(200, http.Header{
 		"Cache-Control": {"immutable, max-age=1"},
 	}), DefaultOptions())
-	if got := immutable.TimeToLive(testBaseTime); got != 24*time.Hour {
-		t.Fatalf("immutable TTL = %s, want 24h floor", got)
+	if got := immutable.TimeToLive(testBaseTime); got != time.Second {
+		t.Fatalf("default immutable TTL = %s, want 1s (RFC 8246 does not extend max-age)", got)
 	}
 
-	zeroImmutableFloor := time.Duration(0)
+	customFloor := 24 * time.Hour
 	immutableOpts := DefaultOptions()
-	immutableOpts.ImmutableMinTimeToLive = &zeroImmutableFloor
-	immutableWithoutFloor := newTestPolicy(t, req, newResponse(200, http.Header{
+	immutableOpts.ImmutableMinTimeToLive = &customFloor
+	immutableWithFloor := newTestPolicy(t, req, newResponse(200, http.Header{
 		"Cache-Control": {"immutable, max-age=1"},
 	}), immutableOpts)
-	if got := immutableWithoutFloor.TimeToLive(testBaseTime); got != time.Second {
-		t.Fatalf("immutable TTL with zero floor = %s, want 1s", got)
+	if got := immutableWithFloor.TimeToLive(testBaseTime); got != 24*time.Hour {
+		t.Fatalf("immutable TTL with explicit 24h floor = %s, want 24h", got)
 	}
 }
 

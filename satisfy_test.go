@@ -54,14 +54,22 @@ func TestEvaluateHonorsVaryRequestDirectivesAndStaleWhileRevalidate(t *testing.T
 	}
 }
 
-func TestEvaluateForcesRevalidationForVaryStarNoCacheAndMustRevalidate(t *testing.T) {
+func TestEvaluateForcesRevalidationForVaryStarNoCacheAndStaleMustRevalidate(t *testing.T) {
 	req := newRequest(t, http.MethodGet, "https://example.com/resource", nil)
 
-	for _, header := range []string{"no-cache, max-age=60", "must-revalidate, max-age=60"} {
-		p := newTestPolicy(t, req, newResponse(200, http.Header{"Cache-Control": {header}}), DefaultOptions())
-		if got := p.Evaluate(req, testBaseTime); got != (EvaluateResult{Revalidate: true}) {
-			t.Fatalf("%q Evaluate = %+v, want revalidate", header, got)
-		}
+	noCache := newTestPolicy(t, req, newResponse(200, http.Header{"Cache-Control": {"no-cache, max-age=60"}}), DefaultOptions())
+	if got := noCache.Evaluate(req, testBaseTime); got != (EvaluateResult{Revalidate: true}) {
+		t.Fatalf("no-cache Evaluate = %+v, want revalidate", got)
+	}
+
+	// RFC 9111 section 5.2.2.2: must-revalidate allows fresh reuse and forbids stale reuse.
+	mustRevalidate := newTestPolicy(t, req, newResponse(200, http.Header{"Cache-Control": {"must-revalidate, max-age=60"}}), DefaultOptions())
+	if got := mustRevalidate.Evaluate(req, testBaseTime); got != (EvaluateResult{UseStored: true}) {
+		t.Fatalf("fresh must-revalidate Evaluate = %+v, want use stored", got)
+	}
+	staleReq := newRequest(t, http.MethodGet, "https://example.com/resource", http.Header{"Cache-Control": {"max-stale=60"}})
+	if got := mustRevalidate.Evaluate(staleReq, testBaseTime.Add(61*time.Second)); got != (EvaluateResult{Revalidate: true}) {
+		t.Fatalf("stale must-revalidate Evaluate = %+v, want revalidate", got)
 	}
 
 	varyStar := newTestPolicy(t, req, newResponse(200, http.Header{
