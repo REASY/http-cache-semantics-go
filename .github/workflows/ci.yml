@@ -10,12 +10,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        go-version: ['1.25.x', '1.26.x']
+        include:
+          - go-version: '1.25.x'
+            run-vuln: false
+          - go-version: '1.26.x'
+            run-vuln: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go-version }}
           cache: true
-      - run: make ci
+      - name: Run checks
+        run: make fmt-check lint vet build test cover diff
+      - name: Run govulncheck
+        if: matrix.run-vuln
+        run: make vuln
